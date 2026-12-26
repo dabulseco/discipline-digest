@@ -1,0 +1,151 @@
+from pathlib import Path
+
+import streamlit as st
+from pydantic import ValidationError
+
+from cybernews import ui
+from cybernews.llm import CLOUD_LABEL, text_models
+from cybernews.settings import (
+    Settings,
+    app_dir,
+    is_drive_folder_link,
+    load_settings,
+    model_problems,
+    save_settings,
+    suggest_folders,
+)
+from cybernews.store import FolderUnavailable, NewerFormat, NotUsable, Store, inspect_folder
+
+FOLDER_PROBLEMS = {
+    "missing": "That folder does not exist. Check the path and that Google Drive is running.",
+    "not_writable": "The app cannot save files in that folder. If it is shared with you, ask for Editor access.",
+    "other_files": "That folder has other files in it. Choose an empty folder, or one that already holds a collection.",
+}
+
+settings = load_settings()
+st.title("Settings")
+missing = ui.setup_missing(settings)
+if missing:
+    st.info("**To finish setting up:**\n" + "\n".join(f"- {m}" for m in missing))
+
+st.header("Shared folder")
+st.caption("Everyone who uses the same Google Drive folder shares one collection.")
+link = st.text_input(
+    "Google Drive folder link (optional)",
+    value=settings.drive_link or "",
+    placeholder="https://drive.google.com/drive/folders/...",
+)
+link = link.strip()
+if link and not is_drive_folder_link(link):
+    st.warning("That does not look like a Google Drive folder link.")
+elif link:
+    st.link_button("Open in browser", link, icon=":material/open_in_new:")
+    st.markdown(
+        "1. If the folder was shared with you, choose **Organize**, then **Add shortcut**, then **My Drive**.\n"
+        "2. Wait for it to appear in Google Drive on this computer.\n"
+        "3. Copy its location into the box below."
+    )
+folder_text = st.text_input(
+    "Folder on this computer",
+    value=str(settings.folder or ""),
+    help="Mac: right-click the folder, hold Option and choose Copy as Pathname. "
+    "Windows: right-click the folder and choose Copy as path.",
+)
+if suggestions := suggest_folders():
+    st.caption("Google Drive on this computer:")
+    for suggestion in suggestions:
+        st.code(str(suggestion), language=None)
+
+if st.button("Use this folder", type="primary"):
+    folder = Path(folder_text.strip().strip("\"'")).expanduser()
+    state = inspect_folder(folder) if folder.is_absolute() else "missing"
+    if state in FOLDER_PROBLEMS:
+        st.error(FOLDER_PROBLEMS[state])
+    else:
+        try:
+            Store.create(folder, folder.name) if state == "empty" else Store.open(folder)
+        except (FolderUnavailable, NotUsable, NewerFormat) as e:
+            st.error(str(e))
+        else:
+            valid_link = link if is_drive_folder_link(link) else None
+            save_settings(settings.model_copy(update={"folder": folder, "drive_link": valid_link}))
+            st.session_state.folder_saved = "created" if state == "empty" else "opened"
+            st.rerun()
+
+if saved := st.session_state.pop("folder_saved", None):
+    st.success(f"Collection {saved}.")
+if settings.folder:
+    st.info(
+        "Using Google Drive? Open the folder at drive.google.com and make sure `collection.json` is there. "
+        "The app cannot check this for you."
+    )
+
+st.header("Models")
+installed = ui.installed_models(settings.ollama_host)
+if installed is None:
+    st.error("Ollama is not running. Open the Ollama app, or run `ollama serve`, then choose Check again.")
+    if st.button("Check again"):
+        ui.installed_models.clear()
+        st.rerun()
+else:
+    for problem in model_problems(settings, installed):
+        if "not installed" in problem:
+            st.warning(ui.plain(problem))
+    show_all = st.toggle("Show all text models", help="Includes models made for one purpose, such as reading scans.")
+    models = {m.name: m for m in text_models(installed, show_all)}
+    if not models:
+        st.warning("No suitable models are installed. Install one from ollama.com, then choose Check again.")
+    elif len(models) < 3:
+        st.info(f"Only {len(models)} suitable installed. The app works with fewer than three, with less to compare.")
+    st.caption(f"Models marked “{CLOUD_LABEL}” run on Ollama’s servers. The others run here.")
+    names = list(models)
+
+    def choose(label: str, current: str | None, **options):
+        return st.selectbox(
+            label,
+            names,
+            index=names.index(current) if current in names else None,
+            format_func=lambda n: models[n].label,
+            placeholder="Choose a model",
+            **options,
+        )
+
+    with st.form("models"):
+        saved_drafts = [*settings.draft_models, None, None, None]
+        drafts = [choose(f"Draft model {n + 1}", saved_drafts[n]) for n in range(3)]
+        primary = choose("Primary model", settings.primary_model, help="Combines the drafts. It can also write one.")
+        together = st.checkbox(
+            "Run the draft models at the same time",
+            value=settings.run_together,
+            help="Faster, but needs enough memory for all of them at once.",
+        )
+        if st.form_submit_button("Save models", type="primary"):
+            try:
+                changed = Settings.model_validate(
+                    settings.model_dump()
+                    | {"draft_models": [d for d in drafts if d], "primary_model": primary, "run_together": together}
+                )
+            except ValidationError:
+                st.error("Choose a different model for each draft.")
+            else:
+                if changed.draft_models and changed.primary_model:
+                    save_settings(changed)
+                    st.toast("Models saved.")
+                    if missing:
+                        st.rerun()
+                else:
+                    st.error("Choose at least one draft model and a primary model.")
+
+if settings.folder:
+    try:
+        problems = ui.get_index().sync(Store.open(settings.folder))
+    except (FolderUnavailable, NotUsable, NewerFormat) as e:
+        st.error(ui.plain(str(e)))
+    else:
+        if problems:
+            st.header("Files that need a look")
+            st.caption("Nothing is deleted automatically. A file that is still syncing will clear up by itself.")
+            for p in problems:
+                st.text(f"{p.path.name}: {p.detail}")
+
+st.caption(f"Settings, the queue and logs are kept on this computer in {ui.plain(str(app_dir()))}")

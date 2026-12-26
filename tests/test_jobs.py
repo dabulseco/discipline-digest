@@ -47,3 +47,9 @@ def test_pdf_and_text_contents_are_kept(queue):
     pdf, text = queue.add_pdf(b"%PDF-x", "my report.pdf"), queue.add_text("caf\u00e9", "https://example.com/p")
     assert pdf.payload_path.read_bytes() == b"%PDF-x" and pdf.label == "my report.pdf"
     assert text.payload_path.read_text(encoding="utf-8") == "caf\u00e9" and text.url == "https://example.com/p"
+
+
+def test_a_job_can_be_removed(queue):
+    job = queue.add_text("some text")
+    queue.remove(job.id)
+    assert queue.all() == [] and not job.payload_path.exists()

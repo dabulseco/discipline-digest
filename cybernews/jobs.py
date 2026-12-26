@@ -113,6 +113,11 @@ class JobQueue:
         for path in self._payloads.glob(f"{id}.*"):
             path.unlink(missing_ok=True)
 
+    def remove(self, id: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM jobs WHERE id = ?", (id,))
+        self.discard_contents(id)
+
     def _add(self, kind: str, label: str, url: str | None, data: bytes | None = None, suffix: str = "") -> Job:
         id, now = new_id(), _now()
         path = None
