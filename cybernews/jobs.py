@@ -9,11 +9,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from .models import Entry, new_id
+from .models import BriefRequest, Entry, new_id
 from .urls import canonical_url
 
 JobState = Literal["waiting", "reading", "summarizing", "merging", "done", "needs_attention"]
-JobKind = Literal["link", "text", "pdf", "reread_page", "reread_text", "group"]
+JobKind = Literal["link", "text", "pdf", "reread_page", "reread_text", "group", "brief"]
 ADDS_ENTRY = ("link", "text", "pdf")
 ACTIVE = ("reading", "summarizing", "merging")
 COLUMNS = "id, entry_id, kind, label, url, payload_path, state, message, related_documents, created_at, updated_at"
@@ -78,6 +78,10 @@ class JobQueue:
             row = db.execute("SELECT id FROM jobs WHERE kind = 'group' AND state != 'done'").fetchone()
         return self.get(row[0]) if row else self._add("group", "Find reports of the same event", None)
 
+    def add_brief(self, request: BriefRequest) -> Job:
+        data = request.model_dump_json().encode("utf-8")
+        return self._add("brief", request.title, None, data, ".json", entry_id=request.id)
+
     def attach_text(self, id: str, text: str) -> None:
         """Use pasted text in place of a page that could not be read."""
         path = self._payloads / f"{id}.txt"
@@ -103,7 +107,8 @@ class JobQueue:
         with self._db() as db:
             row = db.execute(
                 f"""UPDATE jobs SET state = 'reading', message = NULL, updated_at = ?
-                    WHERE number = (SELECT MIN(number) FROM jobs WHERE state = 'waiting') RETURNING {COLUMNS}""",
+                    WHERE number = (
+                        SELECT number FROM jobs WHERE state = 'waiting' ORDER BY kind != 'brief', number LIMIT 1) RETURNING {COLUMNS}""",
                 (_now(),),
             ).fetchone()
         return _job(row) if row else None

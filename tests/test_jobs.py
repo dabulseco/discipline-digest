@@ -1,5 +1,8 @@
 import pytest
 
+from cybernews.models import BriefRequest
+from tests.conftest import make_request
+
 from cybernews.jobs import JobQueue
 
 
@@ -70,3 +73,12 @@ def test_a_job_that_has_started_cannot_be_removed(queue):
     assert not queue.remove(job.id) and queue.get(job.id)
     queue.return_interrupted()
     assert queue.remove(job.id) and queue.all() == []
+
+
+def test_brief_goes_ahead_of_waiting_links(queue):
+    queue.add_link("https://example.com/a")
+    request = make_request(["e1"])
+    job = queue.add_brief(request)
+    assert (job.kind, job.entry_id, job.label) == ("brief", request.id, request.title)
+    assert BriefRequest.model_validate_json(job.payload_path.read_text(encoding="utf-8")) == request
+    assert queue.claim_next().id == job.id and queue.claim_next().kind == "link"

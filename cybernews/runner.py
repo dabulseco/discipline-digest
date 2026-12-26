@@ -13,6 +13,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
+from .briefs import write
 from .edits import replace_reading
 from .extract import Extracted, TooLittleText, Unreadable, extract
 from .fetch import FetchError, fetch
@@ -20,16 +21,22 @@ from .incidents import file_entry
 from .index import Filters, Index
 from .jobs import Job, JobQueue
 from .llm import LLM, BadModelOutput, OllamaLLM, OllamaUnavailable
-from .models import Entry, Extraction, Topic
+from .models import BriefRequest, Entry, Extraction, Topic
 from .pipeline import MergeFailed, NotEnoughDrafts, SummaryResult, check_passages, summarize
 from .settings import Settings, app_dir, load_settings, model_problems
 from .store import FolderUnavailable, NewerFormat, NotUsable, RevisionConflict, Store
 from .urls import canonical_url
 
+
+
+class NothingLeft(Exception):
+    """Every entry chosen for a brief has been deleted."""
+
+
 log = logging.getLogger("cybernews")
 ORIGINS = {"link": "pasted link", "text": "pasted text", "pdf": "uploaded PDF"}
 EXTRACTED = TypeAdapter(Extracted)
-EXPECTED = (FetchError, TooLittleText, Unreadable, NotEnoughDrafts, MergeFailed, FolderUnavailable, NewerFormat, RevisionConflict)
+EXPECTED = (FetchError, TooLittleText, Unreadable, NotEnoughDrafts, MergeFailed, FolderUnavailable, NewerFormat, RevisionConflict, NothingLeft)
 
 
 def run_pending(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> int:
@@ -62,6 +69,8 @@ def _run_jobs(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> in
                 _read_again(job, store, queue, llm, settings)
             elif job.kind == "group":
                 _group(job, store, queue, llm, settings)
+            elif job.kind == "brief":
+                _write_brief(job, store, queue, llm, settings)
             else:
                 added += _add_entry(job, store, queue, llm, settings)
         except OllamaUnavailable as e:
@@ -115,6 +124,24 @@ def _add_entry(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Sett
         log.warning("Could not check for reports of the same event: %s", type(e).__name__)
     _finish(job, queue)
     return 1
+
+
+def _write_brief(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> None:
+    if any(b.id == job.entry_id for b in store.briefs()):  # saved just before an interruption
+        return _finish(job, queue)
+    request = BriefRequest.model_validate_json(job.payload_path.read_text(encoding="utf-8"))
+    incidents = store.resolved_incidents()
+    entries = [
+        e.model_copy(update={"incident_id": incidents[e.incident_id].id if e.incident_id in incidents else e.incident_id})
+        for e in store.scan().entries
+        if e.id in request.entry_ids and not e.deleted
+    ]
+    if not entries:
+        raise NothingLeft("Every entry chosen for this brief has been deleted.")
+    request.entry_ids = [i for i in request.entry_ids if i in {e.id for e in entries}]
+    brief = write(llm, settings, request, entries, lambda state: queue.set_state(job.id, state))
+    store.save_brief(brief)
+    _finish(job, queue)
 
 
 def _group(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> None:

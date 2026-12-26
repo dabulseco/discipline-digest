@@ -6,10 +6,11 @@ from cybernews import prompts, runner
 from cybernews.edits import apply_edits
 from cybernews.extract import Extracted
 from cybernews.fetch import Fetched, FetchError
+from cybernews.incidents import join
 from cybernews.index import Index
 from cybernews.jobs import JobQueue
 from cybernews.models import KeyFact
-from tests.conftest import FakeLLM, make_entry, make_extraction
+from tests.conftest import FakeLLM, make_entry, make_extraction, make_request
 from tests.test_extract import fixture, pdf, WORDS
 
 ARTICLE = "The college restored its portal from backups. " * 20
@@ -371,3 +372,51 @@ def test_older_entries_can_be_checked(env):
     grouped = {e.title for e in env.store.scan().entries if e.incident_id}
     assert env.queue.get(job.id).state == "done" and grouped == {"a", "b", "c"}
     assert len(env.llm.calls) == 2  # each pair is only asked about once
+
+
+@pytest.fixture
+def two(env):
+    entries = [make_entry(f"2026-12-25-{x * 8}", canonical_url=x, title=x) for x in "ab"]
+    for e in entries:
+        env.store.save_new(e, "text")
+    return entries
+
+
+def test_brief_is_written(env, two):
+    join(env.store, two[0].id, two[1].id)
+    request = make_request([e.id for e in two])
+    job = env.queue.add_brief(request)
+    assert env.run() == 0
+    [brief] = env.store.briefs()
+    assert brief.id == request.id and env.queue.get(job.id).state == "done"
+    assert [s.event for s in brief.sources] == [1, 1]
+
+
+def test_interrupted_brief_is_written_once(env, two):
+    env.queue.add_brief(make_request([two[0].id]))
+    env.crash_after_save()
+    calls = len(env.llm.calls)
+    env.run()
+    assert len(env.store.briefs()) == 1 and len(env.llm.calls) == calls
+
+
+def test_failed_brief_can_be_retried(env, two):
+    env.llm.merge_fails = True
+    job = env.queue.add_brief(make_request([two[0].id]))
+    env.run()
+    assert env.queue.get(job.id).state == "needs_attention" and env.store.briefs() == []
+    env.llm.merge_fails = False
+    env.queue.retry(job.id)
+    env.run()
+    assert len(env.store.briefs()) == 1
+
+
+def test_brief_leaves_out_entries_deleted_meanwhile(env, two):
+    job = env.queue.add_brief(make_request([e.id for e in two]))
+    env.store.set_deleted(two[0].id, True)
+    env.run()
+    [brief] = env.store.briefs()
+    assert [s.entry_id for s in brief.sources] == brief.entry_ids == [two[1].id]
+    job = env.queue.add_brief(make_request([two[0].id]))
+    env.run()
+    assert "deleted" in env.queue.get(job.id).message and env.queue.get(job.id).state == "needs_attention"

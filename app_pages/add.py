@@ -137,7 +137,7 @@ was_busy = busy()
 def progress() -> None:
     if was_busy and not busy():
         st.rerun()  # stop refreshing
-    jobs = queue.all()
+    jobs = [j for j in queue.all() if j.kind != "brief"]  # briefs have a page of their own
     if not jobs:
         return
     st.header("Progress")

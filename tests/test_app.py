@@ -9,7 +9,7 @@ from cybernews import runner, ui
 from cybernews.incidents import join
 from cybernews.models import KeyFact, Summary
 from cybernews.settings import Settings, load_settings, save_settings
-from tests.conftest import FakeLLM, make_entry
+from tests.conftest import FakeLLM, make_entry, make_request
 from tests.test_urls import NOTES
 
 ROOT = Path(__file__).parent.parent
@@ -586,3 +586,8 @@ def test_reports_can_be_joined_by_hand(ready, reports):
     field(at.selectbox, "Report of the same event").select(c.id).run()
     button(at, "Join").click().run()
     assert ready.load(a.id).incident_id == ready.load(c.id).incident_id is not None
+
+
+def test_add_page_leaves_briefs_to_their_own_page(ready):
+    ui.get_queue().add_brief(make_request(["e1"]))
+    assert "Attacks on schools" not in words(open_page("app_pages/add.py"))
