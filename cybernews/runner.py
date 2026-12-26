@@ -26,6 +26,7 @@ from .jobs import Job, JobQueue
 from .llm import LLM, BadModelOutput, ModelMissing, OllamaLLM, OllamaUnavailable
 from .models import Brief, BriefRequest, Entry, Extraction, Topic
 from .pipeline import MergeFailed, NotEnoughDrafts, SummaryResult, check_passages, date_in_source, summarize
+from .profiles import for_collection
 from .settings import Settings, app_dir, data_dir, disciplines, load_settings, model_problems
 from .store import FolderUnavailable, NewerFormat, NotUsable, RevisionConflict, Store
 from .urls import canonical_url
@@ -99,7 +100,8 @@ def _next_job(work: Work) -> int:
     if work.latest:
         with suppress(OSError, KeyError):  # being saved at this moment, so the ones from before are used
             work.llm, work.settings = work.latest()
-    store, queue, llm, settings = work.store, work.queue, work.llm, work.settings
+    store, queue, settings = work.store, work.queue, work.settings
+    llm = for_collection(work.llm, store.profile)
     try:
         problems = model_problems(settings, llm.list_models())
     except (OllamaUnavailable, BadModelOutput) as e:

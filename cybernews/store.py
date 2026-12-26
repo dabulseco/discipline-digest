@@ -14,12 +14,13 @@ from typing import Literal, TypeVar
 from pydantic import ValidationError
 
 from . import documents, files
-from .models import FORMAT_VERSION, Brief, Entry, Incident, Topic, new_id
+from .models import FORMAT_VERSION, Brief, Entry, Incident, Profile, Topic, new_id
 from .settings import app_dir
 
 FolderState = Literal["missing", "not_writable", "empty", "collection", "incomplete", "other_files"]
 Shared = TypeVar("Shared", Topic, Incident, Brief)
 Record = TypeVar("Record", Entry, Topic, Incident)
+PROFILE_VERSION = 2  # of collection.json only, so that an app that knows no profiles does not open it
 SUBFOLDERS = ("items", "sources", "topics", "incidents", "briefs")
 FOLDERS = {Entry: "items", Topic: "topics", Incident: "incidents", Brief: "briefs"}
 WHERE_TO_COMPARE = {
@@ -103,30 +104,39 @@ def collection_id(path: Path) -> str | None:
 
 
 class Store:
-    def __init__(self, path: Path, name: str):
+    def __init__(self, path: Path, name: str, profile: Profile | None = None):
         self.path = path
         self.name = name
+        self.profile = profile
 
     @classmethod
-    def create(cls, path: Path, name: str) -> "Store":
+    def create(
+        cls, path: Path, name: str, profile: Profile | None = None, topics: dict[str, str] | None = None
+    ) -> "Store":
+        """With a profile, `topics` gives the names and descriptions of the topics to start with."""
         state = inspect_folder(path)
         if state != "empty":
             raise NotUsable(f"A new collection needs an empty, writable folder; this one is: {state}.")
-        store, made = cls(path, name), []
+        store, made, saved = cls(path, name, profile), [], []
+        # The same ids everywhere, so that two people who set up the same folder do not get every topic twice.
+        starters = (topics or {}) if profile else STARTER_TOPICS
         try:
             for sub in SUBFOLDERS:
                 (path / sub).mkdir()
                 made.append(path / sub)
-            for topic, description in STARTER_TOPICS.items():
-                store.save_topic(Topic(id=_starter_id(topic), name=topic, description=description, updated_at=_now()))
+            for topic, description in starters.items():
+                saved.append(_starter_id(topic) if not profile else new_id())
+                store.save_topic(Topic(id=saved[-1], name=topic, description=description, updated_at=_now()))
             # Written last, so a folder only counts as a collection once it is complete.
             details = {"format_version": FORMAT_VERSION, "id": new_id(), "name": name}
+            if profile:
+                details |= {"format_version": PROFILE_VERSION, "profile": profile.model_dump()}
             store._write(path / "collection.json", json.dumps(details, indent=2))
         except (OSError, FolderUnavailable) as e:
             # Take away only what was made here, so that the folder can be used once the problem is solved.
             with suppress(OSError):
-                for topic in STARTER_TOPICS:
-                    (path / "topics" / f"{_starter_id(topic)}.json").unlink(missing_ok=True)
+                for topic_id in saved:
+                    (path / "topics" / f"{topic_id}.json").unlink(missing_ok=True)
                 for sub in made:
                     sub.rmdir()
             reason = (e.strerror if isinstance(e, OSError) else None) or str(e)
@@ -141,9 +151,13 @@ class Store:
             raise FolderUnavailable(f"The shared folder is not available: {path}") from e
         except ValueError as e:
             raise NotUsable("collection.json cannot be read. It may still be syncing.") from e
-        if details.get("format_version", 1) > FORMAT_VERSION:
+        if details.get("format_version", 1) > PROFILE_VERSION:
             raise NewerFormat("This collection needs a newer version of the app.")
-        return cls(path, details.get("name", path.name))
+        try:
+            profile = Profile.model_validate(details["profile"]) if details.get("profile") else None
+        except ValidationError as e:
+            raise NotUsable("collection.json does not say clearly what this collection is about.") from e
+        return cls(path, details.get("name", path.name), profile)
 
     # Entries
 
