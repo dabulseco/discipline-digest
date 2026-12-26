@@ -12,3 +12,7 @@
 
 Not checked: copying a whole article out of Apple News, and the macOS question for permission in a new program.
 Only on a Mac. The note is only read, never changed.
+
+## Names of the notes in Settings, 2026-12-26
+
+510 automated tests passed. The real note was read together with a name that does not exist: its 18 links were found and the missing note was named.

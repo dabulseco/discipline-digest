@@ -64,12 +64,12 @@ def preview(text: str, key: str, clear: str | None = None) -> None:
 def check_notes() -> None:
     """Remember the links in the note, and where the ones from Apple News lead."""
     state = st.session_state
-    for name in ("note_links", "note_problem"):
+    for name in ("note_links", "note_problems"):
         state.pop(name, None)
     try:
-        links = notes.read_links()
+        links, state.note_problems = notes.read_links(settings.notes)
     except notes.NotesProblem as e:
-        state.note_problem = str(e)
+        state.note_problems = [str(e)]
         return
     with ThreadPoolExecutor(max_workers=8) as pool:
         state.note_links = list(zip(links, pool.map(ui.original_address, [x.url for x in links])))
@@ -84,10 +84,16 @@ def add_from_notes(links: list[notes.NoteLink]) -> None:
 
 
 def from_notes() -> None:
-    st.caption(f"Reads the links in your note called {notes.NOTE} in the Notes app. Nothing in Notes is changed.")
+    if not settings.notes:
+        st.info("Enter the names of the notes to check in Settings.")
+        return
+    st.caption(
+        f"Reads the links in these notes in the Notes app: {ui.plain(', '.join(settings.notes))}. Nothing in Notes is changed. "
+        "Choose other notes in Settings."
+    )
     st.button("Check Notes for new links", icon=":material/sync:", on_click=check_notes)
-    if problem := st.session_state.get("note_problem"):
-        st.error(ui.plain(problem))
+    for problem in st.session_state.get("note_problems", []):
+        st.warning(ui.plain(problem))
     if (found := st.session_state.get("note_links")) is None:
         return
     index, waiting = ui.get_index(), {canonical_url(j.url) for j in queue.all() if j.url and j.state != "done"}
@@ -99,7 +105,7 @@ def from_notes() -> None:
     if known := len(found) - len(new):
         st.markdown(f"{count(known, 'link is', 'links are')} already in the collection or being added.")
     if not new:
-        st.info("No new links in the note.")
+        st.info("No new links in your notes.")
         return
     chosen = [x for x in new if st.checkbox(ui.plain(x.title or x.url), True, key=f"note_{x.url}")]
     label = f"Add {count(len(chosen), 'link', 'links')}"

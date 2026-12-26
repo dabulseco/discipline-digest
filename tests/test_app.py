@@ -1030,7 +1030,7 @@ def note(monkeypatch):
     """The links in the note, on a Mac."""
     links = []
     monkeypatch.setattr(notes, "available", lambda: True)
-    monkeypatch.setattr(notes, "read_links", lambda: list(links))
+    monkeypatch.setattr(notes, "read_links", lambda names: (list(links), [f"There is no note called {n}." for n in names if n == "Gone"]))
     monkeypatch.setattr(ui, "original_address", lambda url: STORY if url == APPLE_LINK else url)
     return links
 
@@ -1063,7 +1063,7 @@ def test_apple_news_article_already_in_the_collection_is_not_offered(ready, note
 
 
 def test_problem_with_notes_is_shown(ready, note, monkeypatch):
-    def fail():
+    def fail(names):
         raise notes.NotesProblem("There is no note called CyberNews.")
 
     monkeypatch.setattr(notes, "read_links", fail)
@@ -1087,3 +1087,28 @@ def test_blocked_apple_news_article_can_be_opened_there(ready, note, monkeypatch
     [found] = [b for b in at.button if b.label == "Open in Apple News"]
     found.click().run()
     assert opened == [APPLE_LINK]
+
+
+def test_notes_to_check_are_chosen_in_settings(ready, note):
+    assert load_settings().notes == ["CyberNews"]
+    at = open_page("app_pages/settings.py")
+    field(at.text_area, "Notes to check").input("CyberNews\n\n  Gone \ncybernews\n")
+    button(at, "Save notes").click().run()
+    assert not at.exception and load_settings().notes == ["CyberNews", "Gone"]
+    assert load_settings().draft_models == ["m1", "m2", "m3"]
+    note.append(notes.NoteLink("https://example.com/new", None))
+    at = open_page(ADD)
+    assert "CyberNews, Gone" in words(at)
+    button(at, "Check Notes for new links").click().run()
+    assert "There is no note called Gone" in words(at).replace("\\", "") and button(at, "Add 1 link")
+
+
+def test_without_note_names_the_page_points_to_settings(ready, note):
+    save_settings(load_settings().model_copy(update={"notes": []}))
+    at = open_page(ADD)
+    assert "in Settings" in words(at) and not [b for b in at.button if b.label.startswith("Check Notes")]
+
+
+def test_notes_setting_is_only_shown_on_a_mac(ready, monkeypatch):
+    monkeypatch.setattr(notes, "available", lambda: False)
+    assert not [t for t in open_page("app_pages/settings.py").text_area if t.label.startswith("Notes to check")]
