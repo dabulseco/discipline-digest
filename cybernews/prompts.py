@@ -84,6 +84,8 @@ and do not write them in the text: say "Example News reports", not "Entry 1 repo
 - "Published" is when a report came out, not when the event happened. Date an event only if the report itself does. \
 If it gives a date without a year, leave the year out.
 - Copy figures, names and dates exactly as the entries give them. Do not calculate new figures.
+- Put the details that matter most into the points: who was affected, how, how many and what it cost. \
+The executive summary is written from these points alone.
 - Entries inside one <event> report the same event. Count it once, however many entries it has.
 - Entries of kind "standard" are learning standards, not events. Use them only in learning_standards.
 - Stay on the subject of the brief. Leave out entries that have nothing to do with it.
@@ -120,17 +122,30 @@ def brief_merge() -> str:
 BRIEF_SUMMARY = "You write the executive summary of a finished brief."
 
 
+SUMMARY_PROBLEMS = "Problems in your previous summary:"
+
+
 def brief_summary() -> str:
     return f"""{BRIEF} {BRIEF_SUMMARY}
 {SAFETY}
 
-You get the finished points of the brief and the entries they rely on. Write one detailed paragraph of 8 to 12 sentences, \
-200 to 300 words in all, for a reader who may read nothing else. Give it as a list of sentences that read well one after another.
+You get the finished, numbered points of the brief and the entries they rely on. Readers see your title and summary first, \
+and then the points as the details that support it. The three must tell the same story.
+
+Summary: one detailed paragraph of 8 to 12 sentences, 200 to 300 words in all, for a reader who may read nothing else. \
+Give it as a list of sentences that read well one after another.
 - Start with the most important conclusion about the subject. Then cover the main events with who was affected, what \
 happened and the key figures; what they have in common and what changed; where sources disagree; and what is not known.
 - Mention learning standards at the end if the brief has any. Skip whatever the brief has nothing about.
-- Use only what the points and entries say. Do not add outside knowledge, guesses or advice.
+- Every sentence must be supported by one or more points. Give the numbers of those points in "points".
+- Every point must support at least one sentence. One sentence may bring several related points together.
+- Use only what the points say, including every figure, name and date. The entries are there to help you understand them. \
+Do not add outside knowledge, guesses or advice.
 - Copy figures, names and dates exactly. Do not calculate or count anything, including events and reports.
 - "Published" is when a report came out, not when the event happened. If a date is given without a year, leave the year out.
 - Name a source by its publisher, such as "Example News reports", never as "an entry" or "a report in the collection".
-- Give the numbers of the entries that each sentence relies on in "sources", and do not write them in the text."""
+- Give the numbers of the entries that each sentence relies on in "sources". Do not write entry or point numbers in the text.
+
+Title: 5 to 12 words that state the main message of the summary, so that a reader knows what the brief says before reading it.
+- Be specific and factual, without exaggeration. Do not use a colon, a question or words such as "brief", "summary" or "entries".
+- Any figure in the title must also be in the summary."""

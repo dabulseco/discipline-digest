@@ -68,9 +68,20 @@ def test_web_text_stays_text(url):
         ("Attacks on schools", "Attacks on schools v1"),
         ('What: "now"? a/b\\c*', "What now a b c v1"),
         ("...", "v1"),
-        ("word " * 40, "word word word word word word word word word word word word v1"),
+        ("word " * 40, "word word word word word word word word word word word word word word word word v1"),
     ],
 )
 def test_file_name_starts_like_the_record(title, name):
     brief = make_brief(title=title)
     assert file_name(brief) == f"{brief.id} {name}"
+
+
+def test_file_name_has_room_for_a_written_title():
+    title = "Cyberattacks on Educational Institutions and the Rise of AI-Driven Threats"
+    assert title in file_name(make_brief(title=title))
+
+
+def test_points_outside_the_summary_have_their_own_heading():
+    brief = make_brief(sections={"other_points": [BriefPoint(text="A detail.", cites=[1])]})
+    page = as_html(brief).decode()
+    assert "Other details, not in the summary" in page and "A detail." in page

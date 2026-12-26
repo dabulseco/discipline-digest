@@ -123,7 +123,9 @@ class FakeLLM:
         self.victim: str | None = "Example State"
         self.brief = {"what_happened": [{"text": "A portal went offline.", "sources": [1]}]}
 
-        self.sentences = [{"text": "One portal failed.", "sources": [1]}, {"text": "It cost 99 dollars [1].", "sources": []}]
+        self.brief_title = "Portal outage disrupts a college"
+        self.sentences = [{"text": "One portal failed.", "points": [1], "sources": [1]}]
+        self.second_summary: dict | None = None  # the answer after being told about problems
         self.summary_fails = False
 
     def list_models(self):
@@ -147,7 +149,9 @@ class FakeLLM:
             if prompts.BRIEF_SUMMARY in system:
                 if self.summary_fails:
                     raise BadModelOutput("summary failed")
-                return schema.model_validate({"sentences": self.sentences})
+                if prompts.SUMMARY_PROBLEMS in user and self.second_summary:
+                    return schema.model_validate(self.second_summary)
+                return schema.model_validate({"title": self.brief_title, "sentences": self.sentences})
             return schema.model_validate(self.brief)
         if system.startswith(prompts.SAME_EVENT):
             if self.event_check_fails:
