@@ -54,3 +54,12 @@ def make_entry(id="2026-12-25-a1b2c3d4", **changes) -> Entry:
 @pytest.fixture
 def sample_entry():
     return make_entry()
+
+
+@pytest.fixture
+def store(tmp_path):
+    from cybernews.store import Store
+
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    return Store.create(folder, "News")
