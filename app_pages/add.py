@@ -1,7 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import streamlit as st
 
 from app_pages import progress
-from cybernews import runner, ui
+from cybernews import notes, runner, ui
 from cybernews.settings import load_settings
 from cybernews.urls import canonical_url, is_link, parse_lines
 
@@ -59,7 +61,53 @@ def preview(text: str, key: str, clear: str | None = None) -> None:
         st.button(label, key=key, type="primary", on_click=add_links, args=(links, clear))
 
 
-by_link, by_file, by_text = st.tabs(["Links", "File", "Paste text"])
+def check_notes() -> None:
+    """Remember the links in the note, and where the ones from Apple News lead."""
+    state = st.session_state
+    for name in ("note_links", "note_problem"):
+        state.pop(name, None)
+    try:
+        links = notes.read_links()
+    except notes.NotesProblem as e:
+        state.note_problem = str(e)
+        return
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        state.note_links = list(zip(links, pool.map(ui.original_address, [x.url for x in links])))
+
+
+def add_from_notes(links: list[notes.NoteLink]) -> None:
+    for link in links:
+        queue.add_link(link.url, link.title)
+    runner.start_in_background()
+    st.session_state.pop("note_links", None)
+    st.toast(f"{count(len(links), 'link', 'links')} added.")
+
+
+def from_notes() -> None:
+    st.caption(f"Reads the links in your note called {notes.NOTE} in the Notes app. Nothing in Notes is changed.")
+    st.button("Check Notes for new links", icon=":material/sync:", on_click=check_notes)
+    if problem := st.session_state.get("note_problem"):
+        st.error(ui.plain(problem))
+    if (found := st.session_state.get("note_links")) is None:
+        return
+    index, waiting = ui.get_index(), {canonical_url(j.url) for j in queue.all() if j.url and j.state != "done"}
+
+    def is_known(*addresses: str) -> bool:
+        return any(index.has_url(a) or a in waiting for a in map(canonical_url, addresses))
+
+    new = [link for link, original in found if not is_known(link.url, original)]
+    if known := len(found) - len(new):
+        st.markdown(f"{count(known, 'link is', 'links are')} already in the collection or being added.")
+    if not new:
+        st.info("No new links in the note.")
+        return
+    chosen = [x for x in new if st.checkbox(ui.plain(x.title or x.url), True, key=f"note_{x.url}")]
+    label = f"Add {count(len(chosen), 'link', 'links')}"
+    st.button(label, key="add_notes", type="primary", disabled=not chosen, on_click=add_from_notes, args=(chosen,))
+
+
+names = ["Links", "File", "Paste text", *(["Notes"] if notes.available() else [])]
+by_link, by_file, by_text, *by_note = st.tabs(names)
 with by_link:
     preview(st.text_area("Links, one per line", key="lines", height=160), "add_lines", clear="lines")
 with by_file:
@@ -78,6 +126,9 @@ with by_text:
     st.button("Add text", type="primary", on_click=add_text)
     if st.session_state.pop("bad_url", False):
         st.error("Enter a full link that starts with https://, or leave that box empty.")
+for tab in by_note:
+    with tab:
+        from_notes()
 
 
 progress.show(lambda job: job.kind != "brief")  # briefs have a page of their own

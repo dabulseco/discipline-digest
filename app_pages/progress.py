@@ -4,8 +4,9 @@ from collections.abc import Callable
 
 import streamlit as st
 
-from cybernews import runner, ui
+from cybernews import notes, runner, ui
 from cybernews.jobs import ACTIVE, ADDS_ENTRY, Job
+from cybernews.urls import is_apple_news
 
 STATES = {
     "waiting": ":material/schedule: Waiting",
@@ -69,10 +70,21 @@ def show_job(job: Job) -> None:
             st.text(job.message)
         stuck = job.state == "needs_attention"
         can_paste = stuck and job.kind in ADDS_ENTRY
+        in_apple_news = can_paste and is_apple_news(job.url) and notes.available()
+        if in_apple_news:
+            st.markdown("If you can read this article in Apple News, open it there, copy its text and paste it below.")
         if can_paste:
             st.text_area("Paste the text instead", key=f"text_{job.id}", height=100)
         if stuck or job.state == "waiting":
             with st.container(horizontal=True):
+                if in_apple_news:
+                    st.button(
+                        "Open in Apple News",
+                        key=f"news_{job.id}",
+                        icon=":material/open_in_new:",
+                        on_click=notes.open_in_apple_news,
+                        args=(job.url,),
+                    )
                 if can_paste:
                     st.button("Use this text", key=f"use_{job.id}", on_click=use_text, args=(job.id,))
                 if stuck:

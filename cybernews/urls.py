@@ -34,6 +34,10 @@ def _kind(line: str) -> Literal["link", "search", "invalid"]:
         return "invalid"
 
 
+def is_apple_news(url: str | None) -> bool:
+    return bool(url) and is_link(url) and urlsplit(url).hostname == "apple.news"
+
+
 def canonical_url(url: str) -> str:
     parts = urlsplit(url.strip())
     scheme = parts.scheme.lower()

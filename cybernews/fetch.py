@@ -1,6 +1,8 @@
 """Downloading pages without reaching into the user's own network."""
 
 import ipaddress
+import json
+import re
 import socket
 import time
 import unicodedata
@@ -9,6 +11,8 @@ from typing import Literal
 from urllib.parse import urljoin, urlsplit
 
 import httpx
+
+from .urls import is_apple_news, is_link
 
 USER_AGENT = "Mozilla/5.0 (compatible; NewsReader/1.0)"
 MAX_BYTES = 50 * 1024 * 1024
@@ -51,9 +55,40 @@ def _fetch(url: str, client: httpx.Client) -> Fetched:
     for _ in range(MAX_REDIRECTS + 1):
         result = _get(url, client, deadline)
         if isinstance(result, Fetched):
-            return result
+            if not (original := _original(result)):
+                return result
+            result = original
         url = urljoin(url, result)
     raise FetchError("network", "The site kept redirecting to another address.")
+
+
+def original_address(url: str, client: httpx.Client | None = None) -> str:
+    """Where an Apple News link leads. The link itself if that is unknown, or if it is any other link."""
+    if not is_apple_news(url):
+        return url
+    if client is None:
+        with httpx.Client(timeout=httpx.Timeout(QUIET_SECONDS, connect=CONNECT_SECONDS)) as client:
+            return original_address(url, client)
+    try:
+        page = _get(url, client, time.monotonic() + QUIET_SECONDS)
+    except FetchError:
+        return url
+    return (_original(page) if isinstance(page, Fetched) else None) or url
+
+
+def _original(page: Fetched) -> str | None:
+    """An Apple News page holds no article. It only sends a browser on to the publisher, with a script."""
+    if not is_apple_news(page.url):
+        return None
+    text = page.body.decode("utf-8", errors="replace")
+    for found in re.findall(r'redirectToUrlAfterTimeout\(\s*("(?:[^"\\]|\\.)*")', text):
+        try:
+            address = json.loads(found)
+        except ValueError:
+            continue
+        if is_link(address):
+            return address
+    return None
 
 
 def _get(url: str, client: httpx.Client, deadline: float) -> Fetched | str:

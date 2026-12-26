@@ -48,12 +48,12 @@ class JobQueue:
                     created_at TEXT, updated_at TEXT)"""
             )
 
-    def add_link(self, url: str) -> Job:
+    def add_link(self, url: str, label: str | None = None) -> Job:
         with self._db() as db:
             row = db.execute(
                 "SELECT id FROM jobs WHERE canonical = ? AND state != 'done'", (canonical_url(url),)
             ).fetchone()
-        return self.get(row[0]) if row else self._add("link", url, url)
+        return self.get(row[0]) if row else self._add("link", label or url, url)
 
     def add_text(self, text: str, url: str | None = None) -> Job:
         label = url or " ".join(text.split())[:60]

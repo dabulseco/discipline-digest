@@ -6,7 +6,7 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from cybernews import briefs, runner, ui
+from cybernews import briefs, notes, runner, ui
 from cybernews.edits import apply_edits
 from cybernews.incidents import join
 from cybernews.models import BriefRequest, KeyFact, Summary
@@ -1019,3 +1019,71 @@ def test_brief_still_says_what_was_asked(ready, written):
     assert "Topic: Education sector" in words(open_page(BRIEFS, brief=written.id))
     ready.save_brief(written.model_copy(update={"question": "What failed?"}))
     assert f"Question: {ui.plain('What failed?')}" in words(open_page(BRIEFS, brief=written.id))
+
+
+ADD = "app_pages/add.py"
+APPLE_LINK, STORY = "https://apple.news/Abc", "https://example.com/story"
+
+
+@pytest.fixture
+def note(monkeypatch):
+    """The links in the note, on a Mac."""
+    links = []
+    monkeypatch.setattr(notes, "available", lambda: True)
+    monkeypatch.setattr(notes, "read_links", lambda: list(links))
+    monkeypatch.setattr(ui, "original_address", lambda url: STORY if url == APPLE_LINK else url)
+    return links
+
+
+def test_new_links_in_the_note_are_offered_then_queued(ready, note, app_env):
+    ready.save_new(make_entry(canonical_url="https://example.com/known", url="https://example.com/known"), "text")
+    ui.get_index().sync(ready)
+    known, new = "https://example.com/known?utm_source=x", "https://example.com/new"
+    note += [notes.NoteLink(APPLE_LINK, "Everywhere"), notes.NoteLink(known, None), notes.NoteLink(new, None)]
+    at = open_page(ADD)
+    button(at, "Check Notes for new links").click().run()
+    shown = words(at)
+    assert not at.exception and "1 link is already" in shown and ui.get_queue().all() == []
+    assert field(at.checkbox, "Everywhere").value
+    field(at.checkbox, ui.plain(new)).uncheck().run()
+    button(at, "Add 1 link").click().run()
+    [job] = ui.get_queue().all()
+    assert (job.url, job.label) == (APPLE_LINK, "Everywhere") and app_env.started
+    button(at, "Check Notes for new links").click().run()  # what is waiting is not offered twice
+    assert not [c for c in at.checkbox if c.label.startswith("Everywhere")]
+
+
+def test_apple_news_article_already_in_the_collection_is_not_offered(ready, note):
+    ready.save_new(make_entry(canonical_url=STORY, url=STORY), "text")
+    ui.get_index().sync(ready)
+    note.append(notes.NoteLink(APPLE_LINK, "Everywhere"))
+    at = open_page(ADD)
+    button(at, "Check Notes for new links").click().run()
+    assert "No new links" in words(at)
+
+
+def test_problem_with_notes_is_shown(ready, note, monkeypatch):
+    def fail():
+        raise notes.NotesProblem("There is no note called CyberNews.")
+
+    monkeypatch.setattr(notes, "read_links", fail)
+    at = open_page(ADD)
+    button(at, "Check Notes for new links").click().run()
+    assert not at.exception and "There is no note called" in words(at)
+
+
+def test_notes_are_only_offered_on_a_mac(ready, monkeypatch):
+    monkeypatch.setattr(notes, "available", lambda: False)
+    assert not [b for b in open_page(ADD).button if "Notes" in b.label]
+
+
+def test_blocked_apple_news_article_can_be_opened_there(ready, note, monkeypatch):
+    opened = []
+    monkeypatch.setattr(notes, "open_in_apple_news", opened.append)
+    queue = ui.get_queue()
+    for url in (APPLE_LINK, "https://example.com/b"):
+        queue.set_state(queue.add_link(url).id, "needs_attention", "This site does not allow automated reading.")
+    at = open_page(ADD)
+    [found] = [b for b in at.button if b.label == "Open in Apple News"]
+    found.click().run()
+    assert opened == [APPLE_LINK]
