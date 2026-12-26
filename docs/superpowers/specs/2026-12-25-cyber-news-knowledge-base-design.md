@@ -185,7 +185,7 @@ Web text is untrusted. Prompts present it as material to analyze, models get no 
 5. Every point cites entries, such as [1][4]. Code checks that citations refer to selected entries and flags points with none.
 6. Repeat coverage of one incident counts as one event, with all its sources listed.
 7. The primary then writes the executive summary and the title from the finished points. A title that the user typed is kept.
-8. Each summary sentence names the points that support it. Code checks that there is one, that it has the sentence's figures, and that every point is used. The model gets one chance to correct what does not match. After that, unsupported sentences are flagged and unused points go under "Other details, not in the summary".
+8. Each summary sentence names the points that support it. Code checks that there is one, that it has the sentence's figures, and that every point is used. The summary comes first: if it needs something that no point says, a point is added rather than the summary cut. The model gets one chance to correct what does not match. After that, unsupported sentences are flagged and unused points go under "Other details, not in the summary".
 
 Briefs save the question, filters, entry ids and revisions, models and text. They show how many new matching entries have arrived since. Each is also saved as a Word file and a web page.
 

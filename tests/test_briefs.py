@@ -458,3 +458,48 @@ def test_worse_second_summary_is_not_used(brief, fake_llm):
 def test_sentence_without_sources_takes_those_of_its_points(brief, fake_llm):
     fake_llm.sentences = [{"text": "One portal failed.", "points": [1]}]
     assert brief(entry("a")).executive_summary[0] == BriefPoint(text="One portal failed.", cites=[1])
+
+
+def test_summary_can_add_the_points_it_needs(brief, fake_llm):
+    """The summary is not cut down to the points there are; points are added to support it."""
+    fake_llm.brief = {
+        "what_happened": [{"text": "A portal failed.", "sources": [1]}, {"text": "A bank failed.", "sources": [2]}],
+    }
+    fake_llm.sentences = [
+        {"text": "A portal failed for 3 days.", "points": [1, 3], "sources": [1]},
+        {"text": "A bank failed.", "points": [2], "sources": [2]},
+        {"text": "Costs are unknown.", "points": [4], "sources": [1]},
+    ]
+    fake_llm.added_points = [
+        {"section": "what_happened", "text": "It lasted 3 days.", "sources": [1]},
+        {"section": "gaps", "text": "Nobody gives the cost.", "sources": []},
+    ]
+    first = entry("a", title="Offline for 3 days", published_on=date(2026, 1, 1))
+    result = brief(first, entry("b", published_on=date(2026, 2, 1)))
+    assert len(summary_calls(fake_llm)) == 1 and [s.problems for s in result.executive_summary] == [[], [], []]
+    # An added point follows the others about the same source.
+    assert [p.text for p in result.sections["what_happened"]] == ["A portal failed.", "It lasted 3 days.", "A bank failed."]
+    assert [p.text for p in result.sections["gaps"]] == ["Nobody gives the cost."]
+
+
+def test_added_points_are_checked_like_the_others(brief, fake_llm):
+    fake_llm.sentences = [{"text": "One portal failed.", "points": [1, 2, 3], "sources": [1]}]
+    fake_llm.added_points = [
+        {"section": "no such section", "text": "It hit 7,000 people.", "sources": [1]},
+        {"section": "patterns", "text": " ", "sources": []},
+    ]
+    result = brief(entry("a"))
+    added = result.sections["what_happened"][1]
+    assert added.text == "It hit 7,000 people." and "7,000" in added.problems[0] and result.sections["patterns"] == []
+
+
+def test_blank_added_point_supports_nothing(brief, fake_llm):
+    fake_llm.sentences.append({"text": "It got worse.", "points": [2], "sources": [1]})
+    fake_llm.added_points = [{"section": "patterns", "text": " ", "sources": []}]
+    assert brief(entry("a")).executive_summary[1].problems == ["No point below supports this"]
+
+
+def test_correction_asks_for_a_point_rather_than_a_shorter_summary(brief, fake_llm):
+    fake_llm.sentences.append({"text": "It lasted 3 days.", "points": [], "sources": [1]})
+    brief(entry("a"))
+    assert "add a point" in summary_calls(fake_llm)[1]

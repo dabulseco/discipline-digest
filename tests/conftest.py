@@ -125,6 +125,7 @@ class FakeLLM:
 
         self.brief_title = "Portal outage disrupts a college"
         self.sentences = [{"text": "One portal failed.", "points": [1], "sources": [1]}]
+        self.added_points: list[dict] = []
         self.second_summary: dict | None = None  # the answer after being told about problems
         self.summary_fails = False
 
@@ -151,7 +152,9 @@ class FakeLLM:
                     raise BadModelOutput("summary failed")
                 if prompts.SUMMARY_PROBLEMS in user and self.second_summary:
                     return schema.model_validate(self.second_summary)
-                return schema.model_validate({"title": self.brief_title, "sentences": self.sentences})
+                return schema.model_validate(
+                    {"title": self.brief_title, "sentences": self.sentences, "added_points": self.added_points}
+                )
             return schema.model_validate(self.brief)
         if system.startswith(prompts.SAME_EVENT):
             if self.event_check_fails:

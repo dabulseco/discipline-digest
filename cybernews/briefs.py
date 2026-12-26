@@ -54,8 +54,13 @@ class SentenceForm(PointForm):
     points: list[int] = Field(default_factory=list)  # the points of the brief that support it
 
 
+class AddedPoint(PointForm):
+    section: str = "what_happened"
+
+
 class SummaryForm(Tidy):
     title: str = ""
+    added_points: list[AddedPoint] = Field(default_factory=list)  # what the summary needs and the brief did not have
     sentences: list[SentenceForm] = Field(default_factory=list)
 
 
@@ -293,7 +298,7 @@ def _summarize(
 ) -> tuple[str, list[BriefPoint]]:
     """The title and executive summary, written from the finished points so that they all agree.
 
-    Points that no sentence uses are set apart in the sections. Without a summary, the brief is still worth keeping.
+    Points that the summary needs are added to the sections, and points that no sentence uses are set apart. Without a summary, the brief is still worth keeping.
     """
     num_ctx, room = limits(model)
     points = [p for name in SECTIONS for p in sections.get(name, [])]
@@ -326,6 +331,13 @@ def _summarize(
             log.warning("Could not correct an executive summary: %s", type(e).__name__)
 
     known = {s.number: s for s in sources}
+    added = [BriefPoint(text=p.text, cites=p.sources) for p in form.added_points]
+    points = [*points, *added]
+    new: dict[str, list[BriefPoint]] = {}
+    for wanted, point in zip(form.added_points, added):
+        if point.text.strip():
+            new.setdefault(wanted.section if wanted.section in SECTIONS else "what_happened", []).append(point)
+    check_points(new, sources)
     summary = []
     for sentence in form.sentences:
         if not sentence.text.strip():
@@ -341,13 +353,22 @@ def _summarize(
             point.problems.append(f"Not in the points below: {'; '.join(missing)}")
         summary.append(point)
     if summary:
+        for name, extra in new.items():
+            for point in extra:
+                _insert(point, sections.setdefault(name, []))
         used = [p for sentence in form.sentences if sentence.text.strip() for p in _support(sentence, points)]
-        if apart := [p for p in points if not any(p is u for u in used)]:
+        if apart := [p for p in points if p.text.strip() and not any(p is u for u in used)]:
             for name in SECTIONS:
                 sections[name] = [p for p in sections.get(name, []) if not any(p is a for a in apart)]
             sections["other_points"] = apart
     title = _tidy_title(form.title)
     return ("" if _title_problem(title, form) else title), summary
+
+
+def _insert(point: BriefPoint, among: list[BriefPoint]) -> None:
+    """After the last point that shares a source with it, so that what is said about one event stays together."""
+    place = next((n for n in range(len(among), 0, -1) if set(among[n - 1].cites) & set(point.cites)), len(among))
+    among.insert(place, point)
 
 
 def _numbered(sections: dict[str, list[BriefPoint]], room: int) -> str:
@@ -365,7 +386,7 @@ def _numbered(sections: dict[str, list[BriefPoint]], room: int) -> str:
 
 
 def _support(sentence: SentenceForm, points: list[BriefPoint]) -> list[BriefPoint]:
-    return [points[n - 1] for n in dict.fromkeys(sentence.points) if 1 <= n <= len(points)]
+    return [points[n - 1] for n in dict.fromkeys(sentence.points) if 1 <= n <= len(points) and points[n - 1].text.strip()]
 
 
 def _not_in(text: str, points: list[BriefPoint]) -> list[str]:
@@ -379,16 +400,18 @@ def _mismatches(form: SummaryForm, points: list[BriefPoint], has_title: bool) ->
     """Where the title, the summary and the points do not belong together, in words that the model can act on."""
     problem = "" if has_title else _title_problem(_tidy_title(form.title), form)
     wrong, used = [problem] if problem else [], set()
+    points = [*points, *(BriefPoint(text=p.text, cites=p.sources) for p in form.added_points)]
+    fix = "Keep what it says, and name the points that support it or add a point."
     for number, sentence in enumerate(form.sentences, 1):
         if not sentence.text.strip():
             continue
         support = _support(sentence, points)
         used |= {id(p) for p in support}
         if not support:
-            wrong.append(f"Sentence {number} names no point that supports it.")
+            wrong.append(f"Sentence {number} names no point that supports it. {fix}")
         elif missing := _not_in(sentence.text, support):
-            wrong.append(f"Sentence {number} has figures that are not in the points it names: {'; '.join(missing)}.")
-    wrong += [f"Point {n} is not covered by any sentence." for n, p in enumerate(points, 1) if id(p) not in used]
+            wrong.append(f"Sentence {number} has figures that are not in the points it names: {'; '.join(missing)}. {fix}")
+    wrong += [f"Point {n} is not covered by any sentence." for n, p in enumerate(points, 1) if p.text.strip() and id(p) not in used]
     return wrong
 
 
