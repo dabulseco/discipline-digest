@@ -8,7 +8,6 @@ from cybernews import runner, ui
 from cybernews.briefs import Proposal, changed_sources, propose
 from cybernews.documents import BRIEF_NOTICE, SECTION_TITLES, SUMMARY_TITLE
 from cybernews.models import UNTITLED, Brief, BriefPoint, BriefRequest, KeyFact, new_id
-from cybernews.settings import load_settings
 from cybernews.store import FolderUnavailable
 
 COPIES = {
@@ -18,7 +17,7 @@ COPIES = {
 CHANGES = {"changed": "Source entry has changed", "deleted": "Source entry was deleted", "missing": "Source entry is not on this computer"}
 
 drawn_at = datetime.now(timezone.utc)  # anything added later was not on the screen
-settings = load_settings()
+settings = ui.current()
 st.title("Briefs")
 store = ui.open_store(settings)
 index = ui.get_index()
@@ -141,7 +140,7 @@ def new_brief() -> None:
     subject_box, period_box = st.columns([3, 1])
     question = topic_id = None
     if about == "A question":
-        question = subject_box.text_input("What are you writing about?", placeholder="attacks on schools").strip() or None
+        question = subject_box.text_input("What are you writing about?", placeholder=f"something about {store.profile.subject}" if store.profile else "attacks on schools").strip() or None
     else:
         names = {t.id: t.name for t in sorted(topics.values(), key=lambda t: t.name.lower())}
         topic_id = subject_box.selectbox(
@@ -182,7 +181,7 @@ def refresh(brief: Brief) -> None:
 
 
 def cite(number: int, brief: Brief) -> str:
-    return rf"[\[{number}\]](/?entry={brief.sources[number - 1].entry_id})"
+    return rf"[\[{number}\]]({ui.entry_address(brief.sources[number - 1].entry_id)})"
 
 
 def sentence(point: BriefPoint, brief: Brief) -> str:

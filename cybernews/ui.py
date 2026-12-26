@@ -14,7 +14,8 @@ from . import fetch
 from .index import Index
 from .jobs import JobQueue
 from .llm import BadModelOutput, ModelInfo, OllamaLLM, OllamaUnavailable
-from .settings import Settings, app_dir, model_problems
+from .models import Profile
+from .settings import Settings, data_dir, disciplines, load_settings, model_problems
 from .store import FolderUnavailable, NewerFormat, NotUsable, Store
 
 RETRY_SECONDS = 30  # how long to leave an embedding model alone after it failed
@@ -97,12 +98,46 @@ def original_address(url: str) -> str:
     return fetch.original_address(url)
 
 
+def current() -> Settings:
+    """The settings of the discipline that this browser tab shows. The address may name it, as links to entries do."""
+    state = st.session_state
+    try:
+        settings = load_settings(st.query_params.get("in") or state.get("discipline"))
+    except KeyError:
+        st.query_params.pop("in", None)
+        settings = load_settings()
+        st.warning(f"That discipline is not on this computer. This is {plain(settings.name)}.")
+    state.discipline = settings.key
+    return settings
+
+
+def _own_file(name: str) -> Path:
+    # Not looked up again: what a page does must reach the discipline that it was drawn for.
+    return data_dir(st.session_state.get("discipline") or current().key) / name
+
+
 def get_queue() -> JobQueue:
-    return JobQueue(app_dir() / "queue.sqlite")
+    return JobQueue(_own_file("queue.sqlite"))
+
+
+def entry_address(id: str) -> str:
+    return f"/?entry={id}" + (f"&in={st.session_state.discipline}" if len(disciplines()) > 1 else "")
+
+
+def category(profile: Profile | None, plural: bool = False) -> str:
+    """What this discipline calls the kinds of things that entries are about."""
+    return profile.category_label if profile else "Attack types" if plural else "Attack type"
+
+
+def note_names(text: str) -> list[str]:
+    names: dict[str, str] = {}
+    for name in filter(None, (" ".join(n.split()) for n in text.splitlines())):
+        names.setdefault(name.lower(), name)
+    return list(names.values())
 
 
 def get_index() -> Index:
-    return Index(app_dir() / "index.sqlite")
+    return Index(_own_file("index.sqlite"))
 
 
 def setup_missing(settings: Settings) -> list[str]:

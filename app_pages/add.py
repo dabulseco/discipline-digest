@@ -4,10 +4,9 @@ import streamlit as st
 
 from app_pages import progress
 from cybernews import notes, runner, ui
-from cybernews.settings import load_settings
 from cybernews.urls import canonical_url, is_link, parse_lines
 
-settings = load_settings()
+settings = ui.current()
 queue = ui.get_queue()
 
 st.title("Add")

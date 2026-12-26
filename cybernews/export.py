@@ -6,17 +6,19 @@ import json
 
 from .models import Entry, Topic
 
+CATEGORY = "Attack types"
 COLUMNS = (
     "Title", "Kind", "Publisher", "Published", "Added", "Topics", "Organizations", "Sectors", "Attack types",
     "Audience", "Grade levels", "Tags", "Overview", "Key facts", "Lessons", "Notes", "Link", "Id",
 )  # fmt: skip
 
 
-def entries_csv(entries: list[Entry], topics: dict[str, Topic]) -> bytes:
+def entries_csv(entries: list[Entry], topics: dict[str, Topic], category: str = CATEGORY) -> bytes:
     output = io.StringIO()
     rows = [_row(e, topics) for e in entries]
     writer = csv.DictWriter(output, COLUMNS)
-    writer.writeheader()
+    # Other disciplines have a name of their own for this column.
+    writer.writerow({c: _cell(category) if c == CATEGORY else c for c in COLUMNS})
     writer.writerows({k: _cell(v) for k, v in row.items()} for row in rows)
     return output.getvalue().encode("utf-8-sig")  # the mark at the start tells Excel how to read accents
 

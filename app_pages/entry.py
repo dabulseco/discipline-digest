@@ -53,8 +53,12 @@ def show_summary(summary: Summary) -> None:
     show_list("Lessons", summary.lessons)
 
 
-def show_labels(item: Entry | Extraction) -> None:
-    for field, name in LISTS.items():
+def labels(store: Store) -> dict[str, str]:
+    return LISTS | {"attack_types": ui.category(store.profile, plural=True)}
+
+
+def show_labels(item: Entry | Extraction, store: Store) -> None:
+    for field, name in labels(store).items():
         if values := getattr(item, field):
             st.caption(f"**{name}:** {ui.plain(', '.join(values))}")
 
@@ -103,7 +107,7 @@ def show_details(entry: Entry, store: Store) -> None:
         st.text(entry.user_notes)
     show_summary(entry.summary)
     show_list("Where the drafts disagreed", entry.summary.disagreements)
-    show_labels(entry)
+    show_labels(entry, store)
     with st.expander("Source text"):
         try:
             st.text(store.source_text(entry.id))
@@ -115,7 +119,7 @@ def show_details(entry: Entry, store: Store) -> None:
                 st.markdown(f"**{ui.plain(draft.model)}**{' (cloud)' if draft.is_cloud else ''}")
                 if draft.output:
                     show_summary(draft.output.summary)
-                    show_labels(draft.output)
+                    show_labels(draft.output, store)
                 else:
                     st.warning(ui.plain(draft.error or "This draft failed."))
 
@@ -230,7 +234,7 @@ def show_form(entry: Entry, store: Store, index: Index) -> None:
 
         st.caption("Type to add something that is not in a list.")
         columns = st.columns(2)
-        for number, (field, label) in enumerate(LISTS.items()):
+        for number, (field, label) in enumerate(labels(store).items()):
             chosen = getattr(entry, field)
             options = list(dict.fromkeys([*chosen, *known.get(field, [])]))
             values[field] = columns[number % 2].multiselect(label, options, chosen, accept_new_options=True)
