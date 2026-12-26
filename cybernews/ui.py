@@ -1,6 +1,7 @@
 """Small helpers shared by the Streamlit pages."""
 
 import re
+from datetime import date, timedelta
 
 import streamlit as st
 
@@ -18,6 +19,24 @@ def plain(text: str) -> str:
     text = re.sub(r"([\\`*_{}\[\]()#+\-.!|$~:<>])", r"\\\1", " ".join(text.split()))
     # An invisible character stops addresses, which may be malicious, from turning into links.
     return re.sub(r"(?i)(:(?=\\?/\\?/)|www(?=\\\.))", "\\1\u2060", text)
+
+
+CHOOSE = "Choose dates"
+PERIODS = {"Any time": None, "Past month": 31, "Past 6 months": 183, "Past year": 366, CHOOSE: None}
+
+
+def choose_dates(box) -> tuple[date | None, date | None]:
+    """A period in the given box, with a from and to date below it if the user wants to choose them."""
+    name = box.selectbox("Dates", list(PERIODS))
+    if name != CHOOSE:
+        return date.today() - timedelta(days=PERIODS[name]) if PERIODS[name] else None, None
+    limits = {"min_value": date(1970, 1, 1), "max_value": date(2100, 1, 1)}
+    from_box, to_box, _ = st.columns([1, 1, 2])
+    return from_box.date_input("From", None, **limits), to_box.date_input("To", None, **limits)
+
+
+def entries(number: int) -> str:
+    return f"{number} {'entry' if number == 1 else 'entries'}"
 
 
 def get_llm(host: str) -> OllamaLLM:

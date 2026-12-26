@@ -5,9 +5,10 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from cybernews import runner, ui
+from cybernews import briefs, runner, ui
+from cybernews.edits import apply_edits
 from cybernews.incidents import join
-from cybernews.models import KeyFact, Summary
+from cybernews.models import BriefRequest, KeyFact, Summary
 from cybernews.settings import Settings, load_settings, save_settings
 from tests.conftest import FakeLLM, make_entry, make_request
 from tests.test_urls import NOTES
@@ -591,3 +592,149 @@ def test_reports_can_be_joined_by_hand(ready, reports):
 def test_add_page_leaves_briefs_to_their_own_page(ready):
     ui.get_queue().add_brief(make_request(["e1"]))
     assert "Attacks on schools" not in words(open_page("app_pages/add.py"))
+
+
+BRIEFS = "app_pages/briefs.py"
+BRIEF_NOTICE = "Briefs are written by AI and can be wrong. Check each point against its sources before you use it."
+
+
+def pick(at, entry):
+    return next(c for c in at.checkbox if (c.key or "").endswith(entry.id))
+
+
+def queued(kind="brief"):
+    return [
+        BriefRequest.model_validate_json(j.payload_path.read_text(encoding="utf-8"))
+        for j in ui.get_queue().all()
+        if j.kind == kind
+    ]
+
+
+@pytest.fixture
+def on_topic(ready):
+    entries = [
+        make_entry(f"2026-12-25-{x * 8}", canonical_url=x, title=f"Report {x}", topic_ids=["starter-education-sector"])
+        for x in "abc"
+    ]
+    for e in entries:
+        ready.save_new(e, "skimmer")
+    join(ready, entries[0].id, entries[1].id)
+    return entries
+
+
+@pytest.fixture
+def written(ready, on_topic, app_env, settings):
+    a, b, c = (ready.load(e.id) for e in on_topic)
+    app_env.brief = {
+        "what_happened": [{"text": "It hit 1,300 <b>students</b>.", "sources": [1]}],
+        "gaps": [{"text": "Costs are unknown.", "sources": []}],
+    }
+    request = make_request(
+        [a.id, b.id], excluded_ids=[c.id], title="Education", question=None, topic_id="starter-education-sector"
+    )
+    app_env.fail("m3")
+    brief = briefs.write(app_env, settings, request, [a, b], lambda s: None)
+    ready.save_brief(brief)
+    return brief
+
+
+def test_new_brief_from_a_topic(ready, on_topic, app_env):
+    a, b, c = on_topic
+    at = open_page(BRIEFS)
+    field(at.selectbox, "Topic").select("starter-education-sector").run()
+    assert "3 entries covering 2 events" in words(at) and "2 reports" in words(at)
+    pick(at, b).uncheck().run()
+    assert "2 entries covering 2 events" in words(at)
+    button(at, "Write brief").click().run()
+    assert not at.exception and app_env.started
+    [request] = queued()
+    assert (set(request.entry_ids), request.excluded_ids) == ({a.id, c.id}, [b.id])
+    assert (request.title, request.topic_id, request.version) == ("Education sector", "starter-education-sector", 1)
+
+
+def test_new_brief_from_a_question(ready, on_topic):
+    at = open_page(BRIEFS)
+    field(at.segmented_control, "About").set_value("A question").run()
+    field(at.text_input, "What are you writing about?").input("Which report covers colleges?").run()
+    field(at.checkbox, "Primary model only").check().run()
+    button(at, "Write brief").click().run()
+    [request] = queued()
+    assert request.question == request.title == "Which report covers colleges?" and request.primary_only
+
+
+def test_brief_needs_at_least_one_entry(ready, on_topic):
+    at = open_page(BRIEFS)
+    field(at.selectbox, "Topic").select("starter-education-sector").run()
+    for e in on_topic:
+        pick(at, e).uncheck()
+    at.run()
+    assert button(at, "Write brief").disabled
+
+
+def test_library_list_becomes_a_brief(ready, on_topic):
+    a, b, c = on_topic
+    ready.save_new(make_entry("2026-12-25-dddddddd", canonical_url="d", title="Other"), "report")
+    at = open_page("streamlit_app.py")
+    field(at.text_input, "Search").input("report skimmer").run()
+    button(at, "Create brief from these").click().run()
+    assert not at.exception and "Briefs" in at.title[0].value
+    boxes = [box for box in at.checkbox if (box.key or "").startswith("pick_")]
+    assert len(boxes) == 3 and all(box.value for box in boxes)
+    pick(at, c).uncheck()
+    field(at.text_input, "Title").input("My title").run()
+    button(at, "Write brief").click().run()
+    [request] = queued()
+    assert request.title == "My title" and set(request.entry_ids) == {a.id, b.id} and request.question == "report skimmer"
+    assert set(request.excluded_ids) == {c.id, "2026-12-25-dddddddd"}  # already there, so not new later
+
+
+def test_saved_brief_shows_its_evidence(ready, written):
+    at = open_page(BRIEFS, brief=written.id)
+    shown = words(at)
+    assert "What happened" in shown and "Gaps in the collection" in shown and "Patterns" not in shown
+    assert "Number not found in the cited sources: 1,300" in shown.replace("\\", "") and BRIEF_NOTICE in shown
+    assert "m1, m2, m3" in shown and "did not finish: m3" in shown.replace("\\", "")
+    assert "2 entries covering 1 event" in shown
+    for s in written.sources:
+        assert f"(/?entry={s.entry_id})" in shown
+    assert "The portal was offline" in shown
+    assert not any(m.allow_html for m in at.markdown) and ui.plain("<b>students</b>") in shown
+
+
+def test_changed_and_deleted_sources_are_labelled(ready, written):
+    first, second = written.sources
+    ready.update(apply_edits(ready.load(first.entry_id), {"title": "Changed since"}))
+    ready.set_deleted(second.entry_id, True)
+    shown = words(open_page(BRIEFS, brief=written.id))
+    assert "Source entry has changed" in shown and "Source entry was deleted" in shown
+    assert "Changed since" not in shown and first.title in shown
+
+
+def test_brief_can_be_refreshed(ready, written, on_topic):
+    c = on_topic[2]
+    new = make_entry("2026-12-25-eeeeeeee", canonical_url="e", title="Brand new", topic_ids=["starter-education-sector"])
+    ready.save_new(new, "text")
+    at = open_page(BRIEFS, brief=written.id)
+    assert "1 new matching entry" in words(at)
+    button(at, "Refresh").click().run()
+    assert not pick(at, c).value and pick(at, new).value and "new" in pick(at, new).label
+    button(at, "Write brief").click().run()
+    [request] = queued()
+    assert (request.series_id, request.version) == (written.series_id, 2) and request.id != written.id
+    assert set(request.entry_ids) == {*written.entry_ids, new.id} and request.excluded_ids == [c.id]
+
+
+def test_older_versions_stay_available(ready, written):
+    later = written.model_copy(update={"id": "2026-12-26-ffffffff", "version": 2, "title": "Education again"})
+    ready.save_brief(later)
+    at = open_page(BRIEFS, brief=later.id)
+    field(at.selectbox, "Version").select(written.id).run()
+    assert at.header[0].value == "Education" and ready.brief(written.id) == written
+
+
+def test_brief_in_progress_is_shown(ready, on_topic):
+    queue = ui.get_queue()
+    job = queue.add_brief(make_request(["x"]))
+    queue.set_state(job.id, "needs_attention", "Too few models finished.")
+    at = open_page(BRIEFS)
+    assert "Too few models finished" in words(at) and button(at, "Retry")

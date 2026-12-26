@@ -1,6 +1,5 @@
 import hashlib
 from collections import Counter
-from datetime import date, timedelta
 
 import streamlit as st
 
@@ -11,8 +10,6 @@ from cybernews.index import Filters, Row
 from cybernews.settings import load_settings
 from cybernews.store import FolderUnavailable
 
-CHOOSE = "Choose dates"
-PERIODS = {"Any time": None, "Past month": 31, "Past 6 months": 183, "Past year": 366, CHOOSE: None}
 SORTS = {"Newest added": "added", "Newest published": "published", "Best match": "relevance"}
 STATUSES = {
     "Everything": "active",
@@ -40,15 +37,8 @@ text = st.text_input("Search", placeholder="Words in the title, summary or sourc
 topic_box, kind_box, period_box, sort_box = st.columns(4)
 topic_ids = topic_box.multiselect("Topic", list(topics), format_func=topics.get, placeholder="All")
 kinds = kind_box.multiselect("Kind", facets["kinds"], format_func=str.capitalize, placeholder="All")
-period_name = period_box.selectbox("Dates", list(PERIODS))
-period = PERIODS[period_name]
-date_from, date_to = date.today() - timedelta(days=period) if period else None, None
 sort = SORTS[sort_box.selectbox("Sort", list(SORTS))]
-if period_name == CHOOSE:
-    limits = {"min_value": date(1970, 1, 1), "max_value": date(2100, 1, 1)}
-    from_box, to_box, _ = st.columns([1, 1, 2])
-    date_from = from_box.date_input("From", None, **limits)
-    date_to = to_box.date_input("To", None, **limits)
+date_from, date_to = ui.choose_dates(period_box)
 with st.expander("More filters"):
     columns = st.columns(3)
     more = {
@@ -138,6 +128,9 @@ if rows:
     else:
         show_table(rows)
     with st.container(horizontal=True):
+        if status != "deleted" and st.button("Create brief from these", icon=":material/article:"):
+            st.session_state.new_brief = {"ids": [r.id for r in rows], "question": text.strip() or None}
+            st.switch_page("app_pages/briefs.py")
         topic_files = store.resolved_topics()
         csv, json = lambda: entries_csv(listed(), topic_files), lambda: entries_json(listed(), topic_files)
         st.download_button("Download CSV", csv, "cybersecurity-news.csv", mime="text/csv", on_click="ignore")
@@ -157,7 +150,7 @@ if settings.embedding_model:
         st.caption("Only words were searched, because the embedding model is not available right now.")
     if waiting := len(index.missing_vectors(settings.embedding_model)):
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.caption(f"{waiting} {'entry' if waiting == 1 else 'entries'} cannot be found by meaning yet.")
+            st.caption(f"{ui.entries(waiting)} cannot be found by meaning yet.")
             st.button("Prepare now", on_click=runner.start_in_background)
 
 if entry_id := st.query_params.get("entry"):

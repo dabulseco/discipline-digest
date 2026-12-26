@@ -29,11 +29,6 @@ def attempt(action, *args, **kwargs) -> None:
         st.session_state.topic_error = (str(e), None, None)
 
 
-def entries(topic: Topic) -> str:
-    number = counts.get(topic.id, 0)
-    return f"{number} {'entry' if number == 1 else 'entries'}"
-
-
 def save(topic: Topic) -> None:
     name, description = st.session_state[f"name_{topic.id}"], st.session_state[f"description_{topic.id}"]
     attempt(store.change_topic, id=topic.id, name=name, description=description)
@@ -49,7 +44,7 @@ def show(topic: Topic) -> None:
     with st.container(border=True):
         new = " :orange-badge[new]" if topic.status == "suggested" else ""
         st.markdown(f"**{ui.plain(topic.name)}**{new}")
-        st.caption(ui.plain(" | ".join(x for x in (topic.description, entries(topic)) if x)))
+        st.caption(ui.plain(" | ".join(x for x in (topic.description, ui.entries(counts.get(topic.id, 0))) if x)))
         with st.container(horizontal=True):
             if topic.status == "suggested":
                 st.button(
@@ -70,7 +65,7 @@ def show(topic: Topic) -> None:
                     "Merge into", others, None, format_func=names.get, key=f"target_{topic.id}", placeholder="Choose a topic"
                 )
                 st.button(
-                    f"Merge and move {entries(topic)}",
+                    f"Merge and move {ui.entries(counts.get(topic.id, 0))}",
                     key=f"merge_{topic.id}",
                     type="primary",
                     disabled=target is None,

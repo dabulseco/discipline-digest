@@ -67,6 +67,8 @@ def propose(
     filters = Filters(topic_ids=[topic_id] if topic_id else [], date_from=date_from, date_to=date_to)
     if question:
         rows, ticked = _matches(index, settings, question, vector, filters), TICKED
+    elif not topic_id:  # picked by hand, so there is no search to repeat
+        rows, ticked = [], 0
     else:
         rows = index.search(filters=filters, sort="published")
         ticked = len(rows)

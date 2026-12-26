@@ -12,6 +12,7 @@ page = st.navigation(
     [
         st.Page("app_pages/library.py", title="Library", icon=":material/library_books:", default=ready),
         st.Page("app_pages/add.py", title="Add", icon=":material/add_link:"),
+        st.Page("app_pages/briefs.py", title="Briefs", icon=":material/article:"),
         st.Page("app_pages/topics.py", title="Topics", icon=":material/category:"),
         st.Page("app_pages/settings.py", title="Settings", icon=":material/settings:", default=not ready),
     ],

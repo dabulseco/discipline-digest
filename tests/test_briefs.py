@@ -245,3 +245,10 @@ def test_newest_brief_comes_first(brief, store):
         store.save_brief(b)
     (store.path / "briefs" / "half.json").write_text("{")
     assert [b.id for b in store.briefs()] == [second.id, first.id]
+
+
+def test_refreshing_a_hand_picked_brief_adds_nothing(index, settings, brief):
+    a, b = entry("a"), entry("b")
+    index.fill(a, b)
+    old = brief(a, question=None)
+    assert shown(choose(index, settings, previous=old)) == {"a": (True, False)}
