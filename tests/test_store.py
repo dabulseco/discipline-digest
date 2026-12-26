@@ -9,6 +9,7 @@ from cybernews.store import (
     NotUsable,
     RevisionConflict,
     Store,
+    TopicNameTaken,
     inspect_folder,
 )
 
@@ -140,3 +141,50 @@ def test_starter_topics_are_the_same_on_every_machine(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     a.mkdir(), b.mkdir()
     assert {t.id for t in Store.create(a, "A").topics()} == {t.id for t in Store.create(b, "B").topics()}
+
+
+def test_delete_can_be_undone(store, sample_entry):
+    store.save_new(sample_entry, "text")
+    assert store.set_deleted(sample_entry.id, True).deleted
+    assert store.source_text(sample_entry.id) == "text"
+    assert not store.set_deleted(sample_entry.id, False).deleted
+    assert store.load(sample_entry.id).revision == 3
+
+
+def test_topic_cannot_take_a_name_in_use(store):
+    topic = store.add_topic("Botnets")
+    with pytest.raises(TopicNameTaken) as e:
+        store.change_topic(topic.id, name=" ransomWARE ")
+    assert e.value.existing.name == "Ransomware"
+    with pytest.raises(TopicNameTaken):
+        store.add_topic("botnets")
+    assert store.change_topic(topic.id, name="BotNets").name == "BotNets"
+
+
+def test_blank_topic_name_is_refused(store):
+    with pytest.raises(ValueError):
+        store.add_topic("  ")
+
+
+def test_suggested_topic_can_be_approved(store):
+    topic = store.suggest_topic("Botnets")
+    approved = store.change_topic(topic.id, description="Networks of hijacked devices.", approve=True)
+    assert (approved.status, approved.revision, approved.name) == ("active", 2, "Botnets")
+    assert store.resolve_topic(topic.id) == approved
+
+
+def test_topic_cannot_be_merged_into_itself_or_back(store):
+    a, b = store.add_topic("A"), store.add_topic("B")
+    store.merge_topic(a.id, b.id)
+    assert store.resolve_topic(a.id).id == b.id
+    for source, target in ((b.id, a.id), (b.id, b.id)):
+        with pytest.raises(ValueError):
+            store.merge_topic(source, target)
+
+
+def test_name_of_a_merged_topic_can_be_used_again(store):
+    a, b = store.add_topic("A"), store.add_topic("B")
+    store.merge_topic(a.id, b.id)
+    assert store.suggest_topic("a").id == b.id  # until then, it leads to the topic it became part of
+    again = store.add_topic("A")
+    assert again.id != a.id and store.suggest_topic("a").id == again.id

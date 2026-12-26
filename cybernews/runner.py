@@ -123,7 +123,8 @@ def _entry(job: Job, source: Extracted, result: SummaryResult, store: Store, set
 
 
 def _topics(final: Extraction, store: Store) -> list[Topic]:
-    known = {t.name.lower(): t for t in store.topics()}
+    # Current topics come last, so that they win over merged ones with the same name.
+    known = {t.name.lower(): t for t in sorted(store.topics(), key=lambda t: t.status != "merged")}
     chosen = [store.resolve_topic(known[n].id) for name in final.topics if (n := name.strip().lower()) in known]
     if not chosen and final.suggested_topic:
         chosen = [store.suggest_topic(final.suggested_topic)]

@@ -44,6 +44,12 @@ class RevisionConflict(Exception):
         self.current = current
 
 
+class TopicNameTaken(Exception):
+    def __init__(self, existing: Topic):
+        super().__init__(f"There is already a topic called {existing.name}.")
+        self.existing = existing
+
+
 @dataclass(frozen=True)
 class Problem:
     path: Path
@@ -121,6 +127,10 @@ class Store:
         self._write_entry(updated)
         return updated
 
+    def set_deleted(self, id: str, deleted: bool) -> Entry:
+        """Entries are only marked as deleted, so that this syncs and can be undone."""
+        return self.update(self.load(id).model_copy(update={"deleted": deleted}))
+
     def load(self, id: str) -> Entry:
         self._require_folder()
         copies = [e for p in (self.path / "items").glob(f"{id}*.json") if (e := _read_entry(p)) and e.id == id]
@@ -171,12 +181,52 @@ class Store:
 
     def suggest_topic(self, name: str) -> Topic:
         name = " ".join(name.split())
-        for topic in self.topics():
-            if topic.name.lower() == name.lower():
-                return self.resolve_topic(topic.id)
+        named = [t for t in self.topics() if t.name.lower() == name.lower()]
+        if named:  # a current topic if there is one, otherwise what the merged one became
+            return self.resolve_topic(min(named, key=lambda t: t.status == "merged").id)
         topic = Topic(id=new_id(), name=name, status="suggested", updated_at=_now())
         self.save_topic(topic)
         return topic
+
+    def add_topic(self, name: str, description: str = "") -> Topic:
+        topic = Topic(id=new_id(), name=self._free_name(name), description=description.strip(), updated_at=_now())
+        self.save_topic(topic)
+        return topic
+
+    def change_topic(
+        self, id: str, *, name: str | None = None, description: str | None = None, approve: bool = False
+    ) -> Topic:
+        changes = {}
+        if name is not None:
+            changes["name"] = self._free_name(name, id)
+        if description is not None:
+            changes["description"] = description.strip()
+        if approve:
+            changes["status"] = "active"
+        return self._change_topic(id, changes)
+
+    def merge_topic(self, id: str, into: str) -> None:
+        target = self.resolve_topic(into)
+        if target.id == id:
+            raise ValueError("A topic cannot be merged into itself.")
+        self._change_topic(id, {"status": "merged", "merged_into": target.id})
+
+    def _change_topic(self, id: str, changes: dict) -> Topic:
+        topic = next(t for t in self.topics() if t.id == id)
+        topic = topic.model_copy(update={**changes, "revision": topic.revision + 1, "updated_at": _now()})
+        self.save_topic(topic)
+        return topic
+
+    def _topic_named(self, name: str) -> Topic | None:
+        return next((t for t in self.topics() if t.status != "merged" and t.name.lower() == name.lower()), None)
+
+    def _free_name(self, name: str, id: str | None = None) -> str:
+        name = " ".join(name.split())
+        if not name:
+            raise ValueError("Enter a name for the topic.")
+        if (existing := self._topic_named(name)) and existing.id != id:
+            raise TopicNameTaken(existing)
+        return name
 
     def resolve_topic(self, id: str) -> Topic:
         return self.resolved_topics()[id]

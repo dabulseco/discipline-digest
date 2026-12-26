@@ -43,3 +43,14 @@ def test_models_are_asked_for_several_facts_but_fewer_are_accepted():
     facts = Extraction.model_json_schema()["$defs"]["Summary"]["properties"]["key_facts"]
     assert facts["minItems"] == 3
     assert Extraction(title="T", kind="news", summary={"overview": "o"}).summary.key_facts == []
+
+
+def test_time_without_a_zone_is_read_as_utc(sample_entry):
+    data = sample_entry.model_dump(mode="json") | {"created_at": "2026-12-25T12:00:00", "updated_at": "2026-12-25T12:00:00"}
+    entry = Entry.model_validate(data)
+    assert entry.created_at == entry.updated_at == sample_entry.created_at
+
+
+def test_entry_from_plan_1_opens(sample_entry):
+    data = sample_entry.model_dump(mode="json", exclude={"incident_suggestions", "not_same_event"})
+    assert Entry.model_validate(data) == sample_entry

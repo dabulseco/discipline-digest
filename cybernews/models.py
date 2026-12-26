@@ -1,16 +1,18 @@
 """Data shapes shared by every part of the app."""
 
 import secrets
-from datetime import date, datetime
-from typing import Literal
+from datetime import date, datetime, timezone
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 FORMAT_VERSION = 1
 
 Kind = Literal["news", "report", "guidance", "standard", "other"]
 KINDS = ("news", "report", "guidance", "standard", "other")
+# A time without a zone, perhaps from a file edited by hand, is read as UTC.
+Moment = Annotated[datetime, AfterValidator(lambda t: t if t.tzinfo else t.replace(tzinfo=timezone.utc))]
 
 
 class Tidy(BaseModel):
@@ -83,7 +85,7 @@ class Extraction(Tidy):
 class Draft(BaseModel):
     model: str
     is_cloud: bool
-    created_at: datetime
+    created_at: Moment
     status: Literal["ok", "failed"]
     output: Extraction | None = None
     error: str | None = None
@@ -93,8 +95,8 @@ class Entry(BaseModel):
     id: str
     format_version: int = FORMAT_VERSION
     revision: int = 1
-    created_at: datetime
-    updated_at: datetime
+    created_at: Moment
+    updated_at: Moment
     deleted: bool = False
 
     kind: Kind
@@ -103,11 +105,13 @@ class Entry(BaseModel):
     canonical_url: str | None = None
     publisher: str | None = None
     published_on: date | None = None
-    retrieved_at: datetime
+    retrieved_at: Moment
     origin: str
 
     topic_ids: list[str] = Field(default_factory=list)
     incident_id: str | None = None
+    incident_suggestions: list[str] = Field(default_factory=list)  # entries that may be about the same event
+    not_same_event: list[str] = Field(default_factory=list)  # entries that a person said are not
     tags: list[str] = Field(default_factory=list)
     organizations: list[str] = Field(default_factory=list)
     sectors: list[str] = Field(default_factory=list)
@@ -130,4 +134,4 @@ class Topic(BaseModel):
     status: Literal["active", "suggested", "merged"] = "active"
     merged_into: str | None = None
     revision: int = 1
-    updated_at: datetime
+    updated_at: Moment
