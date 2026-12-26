@@ -154,3 +154,11 @@ def test_text_that_is_too_long_is_reported_not_cut(fake_ollama):
 def test_local_ollama_is_not_sent_through_a_proxy(monkeypatch):
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.example.com:8080")
     assert OllamaLLM()._http.trust_env is False
+
+
+def test_reply_length_is_capped_so_a_stuck_model_stops(fake_ollama):
+    fake_ollama.replies = ['{"overview": "ok"}'] * 2
+    fake_ollama.llm().chat_json("m", "s", "u", Small, 32768)
+    assert fake_ollama.requests[0]["options"]["num_predict"] == 6000
+    fake_ollama.llm().chat_json("m", "s", "u", Small, 4096)
+    assert fake_ollama.requests[1]["options"]["num_predict"] == 2048

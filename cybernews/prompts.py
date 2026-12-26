@@ -12,7 +12,7 @@ FIELDS = """How to fill in the form:
 - title: the title of the source.
 - kind: "news" for reporting on events; "report" for studies and annual reports; "guidance" for advice; \
 "standard" for learning standards or frameworks; otherwise "other".
-- publisher, published_on: null unless stated. published_on is YYYY-MM-DD.
+- publisher, published_on: null unless stated. published_on is YYYY-MM-DD, and null if only a month or year is given.
 - organizations: those involved in the events, not the publisher.
 - sectors, attack_types, audience, tags: short lowercase phrases. Leave empty if none apply. \
 attack_types only holds kinds of attack, such as "ransomware" or "phishing".

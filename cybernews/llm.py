@@ -11,6 +11,7 @@ T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_HOST = "http://localhost:11434"
 CLOUD_LABEL = "cloud: article text leaves this computer"
+MAX_REPLY_TOKENS = 6000  # about three times a full record; stops a model that repeats itself
 NARROW_PURPOSE = ("ocr", "guard", "embed")
 
 
@@ -87,7 +88,11 @@ class OllamaLLM:
                     "think": False,
                     # Some cloud models ignore this, so the schema is in the prompt too.
                     "format": form,
-                    "options": {"temperature": 0, "num_ctx": num_ctx},
+                    "options": {
+                        "temperature": 0,
+                        "num_ctx": num_ctx,
+                        "num_predict": min(MAX_REPLY_TOKENS, num_ctx // 2),
+                    },
                 },
             )
             content = reply.get("message", {}).get("content", "")

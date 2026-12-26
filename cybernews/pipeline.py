@@ -6,7 +6,7 @@ import unicodedata
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from . import prompts
 from .llm import LLM, BadModelOutput, ModelInfo, PromptTooLong
@@ -62,6 +62,8 @@ def summarize(
 
     for output in [final, *(d.output for d in good)]:
         _check_passages(output, source)
+        if output.published_on and not date_in_source(output.published_on, source):
+            output.published_on = None
     return SummaryResult(final, drafts)
 
 
@@ -207,6 +209,20 @@ def split_text(text: str, max_chars: int) -> list[str]:
 def passage_in_source(passage: str, source: str) -> bool:
     wanted = _plain(passage)
     return bool(wanted) and wanted in _plain(source)
+
+
+def date_in_source(day: date, source: str) -> bool:
+    """Whether the source gives this full date, rather than only a month or a year."""
+    d, m, y = rf"0?{day.day}", rf"0?{day.month}", str(day.year)
+    name = rf"{day:%b}[a-z]*\.?"
+    forms = [
+        rf"{y}-{m}-{d}",
+        rf"{name}\s+{d}(?:st|nd|rd|th)?,?\s+{y}",
+        rf"{d}(?:st|nd|rd|th)?\s+(?:of\s+)?{name},?\s+{y}",
+        rf"{m}[/.]{d}[/.]{y}",
+        rf"{d}[/.]{m}[/.]{y}",
+    ]
+    return any(re.search(rf"(?<!\d){form}(?!\d)", source, re.IGNORECASE) for form in forms)
 
 
 def _check_passages(output: Extraction, source: str) -> None:

@@ -1,12 +1,13 @@
 import json
 import re
+from datetime import date
 
 import pytest
 
 from cybernews import prompts
 from cybernews.llm import OllamaUnavailable
 from cybernews.models import KeyFact, Summary, Topic
-from cybernews.pipeline import MergeFailed, NotEnoughDrafts, passage_in_source, split_text, summarize
+from cybernews.pipeline import MergeFailed, NotEnoughDrafts, date_in_source, passage_in_source, split_text, summarize
 from tests.conftest import NOW, make_extraction
 
 SOURCE = "The college's portal was offline. Officials said the portal was offline all day."
@@ -147,3 +148,28 @@ def test_small_primary_gets_whole_facts_from_every_draft():
     blocks = [json.loads(b) for b in re.findall(r"<notes number=\"\d\">\n(.*?)\n</notes>", text, re.DOTALL)]
     assert len(text) <= 6000 and len(blocks) == 3
     assert all(b["summary"]["key_facts"] and b["summary"]["lessons"] for b in blocks)
+
+
+@pytest.mark.parametrize(
+    "text,stated",
+    [
+        ("Posted 2026-12-05.", True),
+        ("December 5, 2026", True),
+        ("Dec. 5th, 2026", True),
+        ("5 December 2026", True),
+        ("Saturday 05 Dec 2026", True),
+        ("12/5/2026", True),
+        ("05/12/2026", True),
+        ("December 2026", False),
+        ("\u00a9 2026 Example", False),
+        ("December 15, 2026", False),
+        ("December 5 was busy. In 2025 it was not.", False),
+    ],
+)
+def test_only_a_full_date_in_the_source_counts(text, stated):
+    assert date_in_source(date(2026, 12, 5), text) is stated
+
+
+def test_date_made_up_from_a_copyright_year_is_dropped(fake_llm, settings):
+    fake_llm.final = make_extraction(published_on=date(2025, 1, 1))
+    assert summarize(fake_llm, SOURCE + " \u00a9 2025", settings, [], noop).final.published_on is None
