@@ -154,3 +154,8 @@ def test_impossible_address_is_explained():
     with pytest.raises(FetchError) as e:
         fetch("https://a\u2028b.example.com/")
     assert e.value.reason == "unsupported"
+
+
+def test_accents_typed_as_separate_marks_are_understood():
+    c = client(lambda r: httpx.Response(200, text=r.headers["host"]))
+    assert fetch("https://mu\u0308nchen.example.com/", client=c).body == b"xn--mnchen-3ya.example.com"

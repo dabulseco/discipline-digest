@@ -1,5 +1,7 @@
 import os
 import threading
+import time
+from pathlib import Path
 
 import pytest
 
@@ -40,6 +42,7 @@ def test_lock_lets_one_in_at_a_time(tmp_path):
             with files.lock(tmp_path / "x.lock", wait=10) as mine:
                 assert mine
                 inside.append(1)
+                time.sleep(0.001)
                 most.append(len(inside))
                 inside.pop()
 
@@ -51,3 +54,18 @@ def test_lock_lets_one_in_at_a_time(tmp_path):
 def test_lock_gives_up_after_waiting(tmp_path):
     with files.lock(tmp_path / "x.lock") as first, files.lock(tmp_path / "x.lock", wait=0.05) as second:
         assert first and not second
+
+
+def test_file_that_is_busy_is_read_again(tmp_path, monkeypatch):
+    path, tries = tmp_path / "a", []
+    path.write_bytes(b"text")
+    real = Path.read_bytes
+
+    def busy_once(self):
+        tries.append(1)
+        if len(tries) == 1:
+            raise PermissionError("in use")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", busy_once)
+    assert files.read(path) == b"text"

@@ -15,7 +15,7 @@ from cybernews.settings import (
     save_settings,
     suggest_folders,
 )
-from cybernews.store import FolderUnavailable, NewerFormat, NotUsable, Store, inspect_folder
+from cybernews.store import FolderUnavailable, NewerFormat, NotUsable, Store, collection_id, inspect_folder
 
 FOLDER_PROBLEMS = {
     "missing": "That folder does not exist. Check the path and that Google Drive is running.",
@@ -64,6 +64,16 @@ if st.button("Use this folder", type="primary"):
     state = inspect_folder(folder) if folder.is_absolute() else "missing"
     if state in FOLDER_PROBLEMS:
         st.error(FOLDER_PROBLEMS[state])
+    elif (
+        settings.folder
+        and (current := collection_id(settings.folder))
+        and current != collection_id(folder)
+        and any(j.state != "done" for j in ui.get_queue().all())
+    ):
+        st.error(
+            "Some work for the collection you use now is not finished. Let it finish, or remove it on the Add and Briefs "
+            "pages, before you switch."
+        )
     else:
         try:
             Store.create(folder, folder.name) if state == "empty" else Store.open(folder)

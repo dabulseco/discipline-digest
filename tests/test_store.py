@@ -337,3 +337,53 @@ def test_identical_copies_of_a_topic_are_not_a_conflict(store):
     topic = store.add_topic("Botnets")
     (store.path / "topics" / f"{topic.id} (1).json").write_text(topic.model_dump_json(), encoding="utf-8")
     assert store.conflicts(Topic) == [] and store.scan().problems == []
+
+
+def test_save_counts_once_the_entry_is_written(store, sample_entry, monkeypatch):
+    """The copy it was based on may be open in another program, which must not undo or deny the save."""
+    a, b = conflict(store, sample_entry)
+
+    def busy(path):
+        raise FolderUnavailable("in use")
+
+    monkeypatch.setattr(store, "_set_aside", busy)
+    saved = store.update(b.model_copy(update={"title": "New"}), "new text")
+    assert store.load(a.id) == saved and store.source_text(a.id) == "new text"
+
+
+def test_same_change_on_two_computers_never_becomes_a_conflict(store):
+    topic = store.suggest_topic("Botnets")
+    approved = store.change_topic(topic.id, approve=True)
+    twin = approved.model_copy(update={"updated_at": approved.updated_at + timedelta(hours=1)})
+    (store.path / "topics" / f"{topic.id} (1).json").write_text(twin.model_dump_json(), encoding="utf-8")
+    store.change_topic(topic.id, name="Renamed")
+    assert store.conflicts(Topic) == [] and store.resolve_topic(topic.id).name == "Renamed"
+
+
+def at_the_same_time(action):
+    results = []
+
+    def run():
+        try:
+            results.append(action())
+        except (RevisionConflict, KeyError) as e:
+            results.append(e)
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    return results
+
+
+def test_topic_suggested_twice_at_once_is_added_once(store, monkeypatch):
+    original = store.save_topic
+    monkeypatch.setattr(store, "save_topic", lambda topic: (time.sleep(0.1), original(topic)))
+    first, second = at_the_same_time(lambda: store.suggest_topic("Botnets"))
+    assert first.id == second.id
+
+
+def test_settling_twice_at_once_happens_once(store, sample_entry, monkeypatch):
+    a, b = conflict(store, sample_entry)
+    original = store._replace
+    monkeypatch.setattr(store, "_replace", lambda *args: (time.sleep(0.1), original(*args)))
+    at_the_same_time(lambda: store.settle(a, b))
+    assert store.load(a.id).title == "A's title" and store.load(a.id).revision == 3

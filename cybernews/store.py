@@ -93,6 +93,14 @@ def inspect_folder(path: Path) -> FolderState:
     return "other_files" if names else "empty"
 
 
+def collection_id(path: Path) -> str | None:
+    """None if there is no collection there, or it cannot be read now."""
+    try:
+        return json.loads(files.read(path / "collection.json")).get("id")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 class Store:
     def __init__(self, path: Path, name: str):
         self.path = path
@@ -197,15 +205,17 @@ class Store:
     def _replace(self, copies: list[tuple[Path, Record]], old: Record, new: Record) -> None:
         """Save a new version without writing over one that it is not based on."""
         main = self.path / FOLDERS[type(new)] / f"{new.id}.json"
-        if main.exists() and dict(copies).get(main) != old:
+        based_on = dict(copies).get(main)
+        if main.exists() and not (based_on and _same(based_on, old)):
             self._move(main, main.with_name(f"{new.id} (other {secrets.token_hex(4)}).json"))
         if isinstance(new, Entry):
             self._write_entry(new)
         else:
             self._write(main, new.model_dump_json(indent=2))
         for path, record in copies:
-            if path != main and record == old:
-                self._set_aside(path)
+            if path != main and _same(record, old):
+                with suppress(FolderUnavailable):  # the new version is saved, so this can wait until someone settles it
+                    self._set_aside(path)
 
     def _set_aside(self, path: Path) -> None:
         self._move(path, path.with_name(f"{path.name}.{secrets.token_hex(4)}.old"))

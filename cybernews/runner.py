@@ -7,7 +7,7 @@ import subprocess
 import sys
 import traceback
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -35,23 +35,17 @@ class NothingLeft(Exception):
     """Every entry chosen for a brief has been deleted."""
 
 
-class NoFolder(Exception):
-    """No shared folder has been chosen."""
-
-
 log = logging.getLogger("cybernews")
 ORIGINS = {"link": "pasted link", "text": "pasted text", "pdf": "uploaded PDF"}
 EXTRACTED = TypeAdapter(Extracted)
 EXPECTED = (FetchError, TooLittleText, Unreadable, NotEnoughDrafts, MergeFailed, FolderUnavailable, NewerFormat, RevisionConflict, NothingLeft)
-CANNOT_START = (FolderUnavailable, NotUsable, NewerFormat, NoFolder)
 STATED = ("title", "publisher", "published_on")  # details that a web page may state itself
 
 
 @dataclass
 class Tools:
-    """What a job works with."""
+    """What a job works with, besides the collection."""
 
-    store: Store
     llm: LLM
     settings: Settings
 
@@ -61,36 +55,36 @@ def run_pending(
     queue: JobQueue,
     llm: LLM,
     settings: Settings,
-    latest: Callable[[], tuple[Store, LLM, Settings]] | None = None,
+    latest: Callable[[], tuple[LLM, Settings]] | None = None,
 ) -> int:
     """Process everything that is waiting. Returns the number of new entries.
 
-    Settings can change while there is work, so `latest` is asked for them before each job.
+    The chosen models can change while there is work, so `latest` is asked for them before each job.
+    The collection stays the same, because what is waiting was added to that one.
     """
     with runner_lock() as mine:
         if not mine:
             return 0
-        tools = Tools(store, llm, settings)
+        tools = Tools(llm, settings)
         added, more = 0, True
         while more:
-            added += _run_jobs(tools, queue, latest)
-            fill_vectors(tools.store, tools.llm, tools.settings)
+            added += _run_jobs(store, tools, queue, latest)
+            fill_vectors(store, tools.llm, tools.settings)
             # Anything added in the meantime could not start a runner of its own. A message means it cannot start now.
             more = any(j.state == "waiting" and not j.message for j in queue.all())
         return added
 
 
-def _run_jobs(tools: Tools, queue: JobQueue, latest: Callable[[], tuple[Store, LLM, Settings]] | None) -> int:
+def _run_jobs(
+    store: Store, tools: Tools, queue: JobQueue, latest: Callable[[], tuple[LLM, Settings]] | None
+) -> int:
     queue.return_interrupted()
     added = 0
     while True:
         if latest:
-            try:
-                tools.store, tools.llm, tools.settings = latest()
-            except CANNOT_START as e:
-                queue.explain_waiting(str(e), "needs_attention")
-                return added
-        store, llm, settings = tools.store, tools.llm, tools.settings
+            with suppress(OSError):  # being saved at this moment, so the ones from before are used
+                tools.llm, tools.settings = latest()
+        llm, settings = tools.llm, tools.settings
         try:
             problems = model_problems(settings, llm.list_models())
         except (OllamaUnavailable, BadModelOutput) as e:
@@ -348,19 +342,21 @@ def main() -> None:
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
     queue = JobQueue(app_dir() / "queue.sqlite")
+    llm, settings = _latest()
+    if settings.folder is None:
+        queue.explain_waiting("Choose a shared folder in Settings.")
+        return
     try:
-        store, llm, settings = _latest()
-    except CANNOT_START as e:
-        queue.explain_waiting(str(e), "waiting" if isinstance(e, NoFolder) else "needs_attention")
+        store = Store.open(settings.folder)
+    except (FolderUnavailable, NotUsable, NewerFormat) as e:
+        queue.explain_waiting(str(e), "needs_attention")
         return
     log.info("Added %d entries", run_pending(store, queue, llm, settings, _latest))
 
 
-def _latest() -> tuple[Store, LLM, Settings]:
+def _latest() -> tuple[LLM, Settings]:
     settings = load_settings()
-    if settings.folder is None:
-        raise NoFolder("Choose a shared folder in Settings.")
-    return Store.open(settings.folder), _ollama(settings.ollama_host), settings
+    return _ollama(settings.ollama_host), settings
 
 
 @lru_cache(maxsize=1)

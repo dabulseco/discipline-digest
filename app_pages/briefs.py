@@ -13,6 +13,7 @@ from cybernews.store import FolderUnavailable
 
 CHANGES = {"changed": "Source entry has changed", "deleted": "Source entry was deleted", "missing": "Source entry is not on this computer"}
 
+drawn_at = datetime.now(timezone.utc)  # anything added later was not on the screen
 settings = load_settings()
 st.title("Briefs")
 store = ui.open_store(settings)
@@ -84,7 +85,7 @@ def finish(proposals: list[Proposal], **request) -> None:
         help="One model reads the entries, so there is nothing to compare its work with.",
     )
     shown = [p.row.id for p in proposals]
-    st.button("Write brief", type="primary", disabled=not any_chosen, on_click=start, args=(shown, context, request))
+    st.button("Write brief", type="primary", disabled=not any_chosen, on_click=start, args=(shown, context, request | {"asked_at": drawn_at}))
 
 
 def start(shown: list[str], context: str, request: dict) -> None:
@@ -104,7 +105,6 @@ def start(shown: list[str], context: str, request: dict) -> None:
             entry_ids=chosen,
             excluded_ids=excluded,
             primary_only=state.primary_only,
-            asked_at=datetime.now(timezone.utc),
             **request,
         )
     )

@@ -3,19 +3,29 @@
 import os
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TypeVar
 
+T = TypeVar("T")
 PATIENCE = 2  # seconds
 
 
 def replace(path: Path, to: Path) -> None:
-    """Rename a file. Windows refuses while another program, such as Google Drive, has it open, so this tries for a while."""
+    _patiently(lambda: os.replace(path, to))
+
+
+def read(path: Path) -> bytes:
+    return _patiently(path.read_bytes)
+
+
+def _patiently(action: Callable[[], T]) -> T:
+    """Windows refuses while another program, such as Google Drive, uses a file, so this tries for a while."""
     deadline = time.monotonic() + PATIENCE
     while True:
         try:
-            return os.replace(path, to)
+            return action()
         except PermissionError:
             if time.monotonic() > deadline:
                 raise

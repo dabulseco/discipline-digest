@@ -3,9 +3,10 @@
 import ipaddress
 import socket
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -90,6 +91,9 @@ def _get(url: str, client: httpx.Client, deadline: float) -> Fetched | str:
 
 def _checked_addresses(url: str) -> tuple[httpx.URL, list[str]]:
     try:
+        if not unicodedata.is_normalized("NFC", url):  # accents typed as separate marks
+            split = urlsplit(url)
+            url = split._replace(netloc=unicodedata.normalize("NFC", split.netloc)).geturl()
         parts = httpx.URL(url)  # turns a name with accents into the form that the internet uses
         host = parts.raw_host.decode("ascii")
     except (ValueError, httpx.InvalidURL):

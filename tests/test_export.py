@@ -84,4 +84,5 @@ def test_addresses_and_marks_in_a_brief_stay_plain_text():
     assert _text("See https://bad.example and www.bad.example") == r"See https\://bad.example and www\.bad.example"
     assert _text("Write to a@bad.example") == r"Write to a\@bad.example"
     assert [_text(t) for t in ("# Big", "- x", "+ x", "12. x", "3) x")] == [r"\# Big", r"\- x", r"\+ x", r"12\. x", r"3\) x"]
+    assert [_text(t) for t in ("---", "~~~ x", "--- x")] == [r"\---", r"\~~~ x", r"\--- x"]
     assert _text("Version 1.2 - fine: yes") == "Version 1.2 - fine: yes"

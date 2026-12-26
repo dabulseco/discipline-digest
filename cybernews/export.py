@@ -99,4 +99,5 @@ def _text(text: str) -> str:
     text = re.sub(r"([\\`*_\[\]<>@])", r"\\\1", " ".join(text.split()))
     # Many programs turn a bare address into a link, unless it is written like this.
     text = re.sub(r"(?i)(?<=www)\.|:(?=//)", r"\\\g<0>", text)
+    text = re.sub(r"^(?=[~=-]{2})", r"\\", text)
     return re.sub(r"^(\d*)([#+.)-])(?=\s|#|$)", r"\1\\\2", text)

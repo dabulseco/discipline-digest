@@ -40,10 +40,10 @@ def app_dir() -> Path:
 def load_settings() -> Settings:
     file = app_dir() / "settings.json"
     try:
-        return Settings.model_validate_json(file.read_text(encoding="utf-8"))
+        return Settings.model_validate_json(files.read(file))
     except FileNotFoundError:
         return Settings()
-    except (ValidationError, UnicodeDecodeError):
+    except ValidationError:
         files.replace(file, file.with_name("settings.damaged.json"))
         return Settings()
 

@@ -12,7 +12,6 @@ from cybernews.incidents import join
 from cybernews.index import Index
 from cybernews.jobs import JobQueue
 from cybernews.models import KeyFact
-from cybernews.store import FolderUnavailable, Store
 from tests.conftest import NOW, FakeLLM, make_entry, make_extraction, make_request
 from tests.test_extract import fixture, pdf, WORDS
 
@@ -471,31 +470,22 @@ def test_model_removed_after_saving_does_not_lose_the_entry(env):
     assert env.run() == 1 and env.queue.all()[0].state == "done"
 
 
-def test_changed_settings_apply_to_the_next_job(env, tmp_path):
-    other = tmp_path / "other"
-    other.mkdir()
-    other = Store.create(other, "Other")
-    now = [(env.store, env.llm, env.settings)]
-
-    def change():
-        now[0] = (other, env.llm, env.settings.model_copy(update={"draft_models": ["m2"]}))
-
-    during_merge(env, change)
+def test_changed_models_apply_to_the_next_job(env):
+    now = [(env.llm, env.settings)]
+    during_merge(env, lambda: now.__setitem__(0, (env.llm, env.settings.model_copy(update={"draft_models": ["m2"]}))))
     for x in "ab":
         env.queue.add_link(f"https://example.com/{x}")
     assert runner.run_pending(env.store, env.queue, env.llm, env.settings, lambda: now[0]) == 2
-    [first], [second] = env.store.scan().entries, other.scan().entries
-    assert (len(first.drafts), len(second.drafts)) == (3, 1)
+    assert sorted(len(e.drafts) for e in env.store.scan().entries) == [1, 3]
 
 
-def test_settings_that_stop_working_are_explained(env):
-    job = env.queue.add_link("https://example.com/a")
+def test_unreadable_settings_do_not_stop_the_queue(env):
+    env.queue.add_link("https://example.com/a")
 
-    def broken():
-        raise FolderUnavailable("The shared folder is not available")
+    def busy():
+        raise PermissionError("in use")
 
-    assert runner.run_pending(env.store, env.queue, env.llm, env.settings, broken) == 0
-    assert env.queue.get(job.id).state == "needs_attention" and "not available" in env.queue.get(job.id).message
+    assert runner.run_pending(env.store, env.queue, env.llm, env.settings, busy) == 1
 
 
 def test_reading_saved_text_again_corrects_what_a_model_got_wrong(env):

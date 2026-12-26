@@ -320,3 +320,11 @@ def test_model_removed_before_a_brief_is_named(fake_llm, settings):
     fake_llm.models = [m for m in fake_llm.models if m.name != "m2"]
     with pytest.raises(ModelMissing, match="m2 is not installed"):
         write(fake_llm, settings, make_request([entry("a").id]), [entry("a")], lambda state: None)
+
+
+def test_points_left_out_between_groups_are_recorded(fake_llm, settings):
+    entries = [entry(x, summary=Summary(overview="word " * 3000)) for x in "abc"]
+    fake_llm.brief = {"patterns": [{"text": f"Point {n}. " + "word " * 30, "sources": [1]} for n in range(400)]}
+    request = make_request([e.id for e in entries], primary_only=True)
+    brief = write(fake_llm, settings, request, entries, lambda state: None)
+    assert brief.read_in_groups and brief.points_left_out

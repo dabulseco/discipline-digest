@@ -1,4 +1,5 @@
-from datetime import date, timedelta
+import shutil
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -914,3 +915,27 @@ def test_points_left_out_are_mentioned(ready, written):
     assert "points were left out" not in words(open_page("app_pages/briefs.py", brief=written.id))
     ready.save_brief(written.model_copy(update={"points_left_out": True}))
     assert "points were left out" in words(open_page("app_pages/briefs.py", brief=written.id))
+
+
+@pytest.mark.parametrize("state, same, switched", [("waiting", False, False), ("done", False, True), ("waiting", True, True)])
+def test_folder_is_not_switched_while_something_waits_for_it(ready, tmp_path, state, same, switched):
+    """What is waiting belongs to the collection that it was added to."""
+    ui.get_queue().set_state(ui.get_queue().add_link("https://example.com/a").id, state)
+    other = tmp_path / "other"
+    if same:
+        shutil.copytree(ready.path, other)
+    else:
+        other.mkdir()
+    at = open_page("app_pages/settings.py")
+    field(at.text_input, "Folder on this computer").input(str(other))
+    button(at, "Use this folder").click().run()
+    assert not at.exception and (load_settings().folder == other) == switched
+    assert ("not finished" in words(at)) != switched
+
+
+def test_entry_added_while_choosing_counts_as_new_later(ready, on_topic):
+    at = open_page(BRIEFS)
+    field(at.selectbox, "Topic").select("starter-education-sector").run()
+    now = datetime.now(timezone.utc)
+    button(at, "Write brief").click().run()
+    assert queued()[0].asked_at < now
