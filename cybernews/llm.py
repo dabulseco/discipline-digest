@@ -60,7 +60,7 @@ class OllamaLLM:
             return list(pool.map(self._describe, tags))
 
     def chat_json(self, model: str, system: str, user: str, schema: type[T], num_ctx: int) -> T:
-        form = schema.model_json_schema()
+        form = _all_required(schema.model_json_schema())
         messages = [
             {
                 "role": "system",
@@ -133,3 +133,14 @@ class OllamaLLM:
 def _json_part(content: str) -> str:
     start, end = content.find("{"), content.rfind("}")
     return content[start : end + 1] if 0 <= start < end else content
+
+
+def _all_required(form):
+    """Mark every field as required, so that a model must answer each one."""
+    if isinstance(form, dict):
+        form = {k: _all_required(v) for k, v in form.items()}
+        if form.get("type") == "object" and "properties" in form:
+            form["required"] = list(form["properties"])
+    elif isinstance(form, list):
+        form = [_all_required(v) for v in form]
+    return form

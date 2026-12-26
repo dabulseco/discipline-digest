@@ -1,7 +1,7 @@
 import re
 from datetime import date
 
-from cybernews.models import FORMAT_VERSION, Entry, new_id
+from cybernews.models import FORMAT_VERSION, Entry, Extraction, new_id
 
 
 def test_new_id_format():
@@ -18,3 +18,22 @@ def test_entry_survives_json_round_trip(sample_entry):
 
 def test_new_entry_defaults(sample_entry):
     assert (sample_entry.format_version, sample_entry.revision, sample_entry.deleted) == (FORMAT_VERSION, 1, False)
+
+
+def test_sloppy_model_answers_are_tidied():
+    e = Extraction.model_validate(
+        {
+            "title": "T",
+            "kind": "News article",
+            "publisher": "",
+            "published_on": "December 2026",
+            "tags": None,
+            "summary": {"overview": "o", "lessons": None, "key_facts": [{"statement": "s", "passage": None}]},
+        }
+    )
+    assert (e.kind, e.publisher, e.published_on, e.tags) == ("other", None, None, [])
+    assert (e.summary.lessons, e.summary.key_facts[0].passage) == ([], "")
+
+
+def test_models_are_not_asked_to_judge_themselves():
+    assert "passage_found" not in str(Extraction.model_json_schema())

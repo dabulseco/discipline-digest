@@ -4,32 +4,44 @@ import secrets
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 FORMAT_VERSION = 1
 
 Kind = Literal["news", "report", "guidance", "standard", "other"]
+KINDS = ("news", "report", "guidance", "standard", "other")
+
+
+class Tidy(BaseModel):
+    """Accepts null where a model should have sent an empty value."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_nulls(cls, data):
+        return {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
 
 
 def new_id(today: date | None = None) -> str:
     return f"{(today or date.today()).isoformat()}-{secrets.token_hex(4)}"
 
 
-class KeyFact(BaseModel):
+class KeyFact(Tidy):
     statement: str
-    passage: str
-    page: int | None = None
-    passage_found: bool = False
+    passage: str = ""
+    # Worked out by code, so models are not asked for these.
+    page: SkipJsonSchema[int | None] = None
+    passage_found: SkipJsonSchema[bool] = False
 
 
-class Summary(BaseModel):
+class Summary(Tidy):
     overview: str
     key_facts: list[KeyFact] = Field(default_factory=list)
     lessons: list[str] = Field(default_factory=list)
     disagreements: list[str] = Field(default_factory=list)
 
 
-class Extraction(BaseModel):
+class Extraction(Tidy):
     """The form that every model fills in."""
 
     title: str
@@ -46,6 +58,25 @@ class Extraction(BaseModel):
     topics: list[str] = Field(default_factory=list)
     suggested_topic: str | None = None
     summary: Summary
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _known_kind(cls, value):
+        value = str(value).strip().lower()
+        return value if value in KINDS else "other"
+
+    @field_validator("published_on", mode="before")
+    @classmethod
+    def _full_date_or_unknown(cls, value):
+        try:
+            return date.fromisoformat(str(value)[:10])
+        except ValueError:
+            return None
+
+    @field_validator("publisher", "suggested_topic")
+    @classmethod
+    def _blank_is_unknown(cls, value):
+        return (value or "").strip() or None
 
 
 class Draft(BaseModel):

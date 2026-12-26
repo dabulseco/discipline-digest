@@ -127,3 +127,14 @@ def test_ollama_not_running():
 
     with pytest.raises(OllamaUnavailable):
         OllamaLLM(transport=httpx.MockTransport(refuse)).list_models()
+
+
+class Optional(BaseModel):
+    items: list[Small] = []
+    note: str | None = None
+
+
+def test_every_field_is_required_so_models_do_not_skip_any(fake_ollama):
+    fake_ollama.replies = ['{"items": [], "note": null}']
+    fake_ollama.llm().chat_json("m", "s", "u", Optional, 8192)
+    assert fake_ollama.requests[0]["format"]["required"] == ["items", "note"]

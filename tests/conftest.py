@@ -63,3 +63,59 @@ def store(tmp_path):
     folder = tmp_path / "shared"
     folder.mkdir()
     return Store.create(folder, "News")
+
+
+class FakeLLM:
+    """Answers like Ollama would, and records what it was sent."""
+
+    def __init__(self, names=("m1", "m2", "m3")):
+        from cybernews.llm import ModelInfo
+
+        self.models = [
+            ModelInfo(name=n, is_cloud=n.endswith("cloud"), capabilities=["completion"], size=1, context_length=16384)
+            for n in names
+        ]
+        self.failing: set[str] = set()
+        self.merge_fails = False
+        self.running = True
+        self.calls: list[tuple[str, str, str]] = []
+        self.final = make_extraction()
+
+    def list_models(self):
+        from cybernews.llm import OllamaUnavailable
+
+        if not self.running:
+            raise OllamaUnavailable("Ollama is not responding.")
+        return self.models
+
+    def chat_json(self, model, system, user, schema, num_ctx):
+        from cybernews import prompts
+        from cybernews.llm import BadModelOutput
+
+        self.list_models()
+        self.calls.append((model, system, user))
+        if system.startswith(prompts.MERGE):
+            if self.merge_fails:
+                raise BadModelOutput("merge failed")
+            return self.final.model_copy(deep=True)
+        if model in self.failing:
+            raise BadModelOutput(f"{model} failed")
+        return make_extraction()
+
+    def fail(self, *names):
+        self.failing |= set(names)
+
+    def text_sent_to(self, model):
+        return "\n".join(user for m, _, user in self.calls if m == model)
+
+
+@pytest.fixture
+def fake_llm():
+    return FakeLLM()
+
+
+@pytest.fixture
+def settings():
+    from cybernews.settings import Settings
+
+    return Settings(draft_models=["m1", "m2", "m3"], primary_model="m1")
