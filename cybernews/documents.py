@@ -18,9 +18,11 @@ SECTION_TITLES = {
     "what_happened": "What happened",
     "patterns": "Patterns",
     "changes_over_time": "What changed over time",
+    "reports_and_guidance": "What reports and guidance say",
     "source_disagreements": "Where sources disagree",
     "gaps": "Gaps in the collection",
     "learning_standards": "Related learning standards",
+    "other_points": "Other details, not in the summary",
 }
 SUMMARY_TITLE = "Executive summary"
 
@@ -42,8 +44,8 @@ class Block:
 def file_name(brief: Brief) -> str:
     """Starts like the name of the brief's own file, so that they are listed together."""
     title = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', " ", brief.title).split())
-    if len(title) > 60:
-        title = title[:60].rsplit(" ", 1)[0]
+    if len(title) > 80:
+        title = title[:80].rsplit(" ", 1)[0]
     return " ".join(x for x in (brief.id, title.strip(" ."), f"v{brief.version}") if x)
 
 

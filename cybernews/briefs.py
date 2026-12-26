@@ -13,13 +13,14 @@ from pydantic import Field
 from . import prompts
 from .index import Filters, Index, Row
 from .llm import LLM, BadModelOutput, ModelInfo, PromptTooLong, find_models
-from .models import SECTIONS, Brief, BriefPoint, BriefRequest, BriefSource, Entry, Tidy
+from .models import SECTIONS, UNTITLED, Brief, BriefPoint, BriefRequest, BriefSource, Entry, Tidy
 from .pipeline import SMALLEST_PART, MergeFailed, NotEnoughDrafts, limits, shrinking, unwrap
 from .settings import Settings
 
 log = logging.getLogger("cybernews")
 MOST_PROPOSED = 30
 TICKED = 10
+LONGEST_TITLE = 100
 # Words that say nothing about the subject of a question.
 COMMON = set(
     "a about all an and any are as at be been by can did do does for from had has have how in into is it its most of on "
@@ -44,13 +45,24 @@ class BriefForm(Tidy):
     what_happened: list[PointForm] = Field(default_factory=list)
     patterns: list[PointForm] = Field(default_factory=list)
     changes_over_time: list[PointForm] = Field(default_factory=list)
+    reports_and_guidance: list[PointForm] = Field(default_factory=list)
     source_disagreements: list[PointForm] = Field(default_factory=list)
     gaps: list[PointForm] = Field(default_factory=list)
     learning_standards: list[PointForm] = Field(default_factory=list)
 
 
+class SentenceForm(PointForm):
+    points: list[int] = Field(default_factory=list)  # the points of the brief that support it
+
+
+class AddedPoint(PointForm):
+    section: str = "what_happened"
+
+
 class SummaryForm(Tidy):
-    sentences: list[PointForm] = Field(default_factory=list)
+    title: str = ""
+    added_points: list[AddedPoint] = Field(default_factory=list)  # what the summary needs and the brief did not have
+    sentences: list[SentenceForm] = Field(default_factory=list)
 
 
 # Choosing entries
@@ -135,6 +147,8 @@ def write(
     names = [settings.primary_model] if request.primary_only else settings.draft_models
     models = find_models(llm, [*names, settings.primary_model])
     subject = f"The brief is about: {unwrap(request.question or request.title)}"
+    if not request.question and request.title == UNTITLED:
+        subject = "The brief is about what the entries below have to say together."
 
     def draft(name: str) -> Reading | str:
         try:
@@ -164,9 +178,11 @@ def write(
         for name in SECTIONS
     }
     check_points(sections, sources)
-    summary = _summarize(llm, models[settings.primary_model], subject, sections, sources) if any(sections.values()) else []
+    title, summary = "", []
+    if any(sections.values()):
+        title, summary = _summarize(llm, models[settings.primary_model], subject, sections, sources, bool(request.own_title))
     return Brief(
-        **request.model_dump(),
+        **request.model_dump() | {"title": request.title if request.own_title else title or request.title},
         created_at=datetime.now(timezone.utc),
         executive_summary=summary,
         sections=sections,
@@ -274,28 +290,144 @@ def _merge(
 
 
 def _summarize(
-    llm: LLM, model: ModelInfo, subject: str, sections: dict[str, list[BriefPoint]], sources: list[BriefSource]
-) -> list[BriefPoint]:
-    """Written from the finished brief, so that the two agree. Without it, the brief is still worth keeping."""
-    num_ctx, room = limits(model)
-    points = {name: [PointForm(text=p.text, sources=p.cites) for p in found] for name, found in sections.items()}
-    form = BriefForm(**points)
+    llm: LLM,
+    model: ModelInfo,
+    subject: str,
+    sections: dict[str, list[BriefPoint]],
+    sources: list[BriefSource],
+    has_title: bool,
+) -> tuple[str, list[BriefPoint]]:
+    """The title and executive summary, written from the finished points so that they all agree.
 
-    def attempt(room: int) -> SummaryForm:
-        notes, _ = _forms([form], room * 2 // 3)
-        user = f"{subject}\n{notes}\n{_as_text(_fitting(sources, [form], room - len(notes)))}"
-        return llm.chat_json(model.name, prompts.brief_summary(), user, SummaryForm, num_ctx)
+    Points that the summary needs are added to the sections, and points that no sentence uses are set apart. Without a summary, the brief is still worth keeping.
+    """
+    num_ctx, room = limits(model)
+    points = [p for name in SECTIONS for p in sections.get(name, [])]
+
+    def ask(more: str = "") -> SummaryForm:
+        def attempt(room: int) -> SummaryForm:
+            text = _numbered(sections, room * 2 // 3)
+            cited = [BriefForm(what_happened=[PointForm(text=p.text, sources=p.cites) for p in points])]
+            user = f"{subject}\n{text}\n{_as_text(_fitting(sources, cited, room - len(text)))}{more}"
+            return llm.chat_json(model.name, prompts.brief_summary(), user, SummaryForm, num_ctx)
+
+        return shrinking(room - len(subject) - len(more) - 2, attempt)
 
     try:
-        reply = shrinking(room - len(subject) - 2, attempt)
+        form = ask()
     except BadModelOutput as e:
         log.warning("Could not write an executive summary: %s", type(e).__name__)
-        return []
+        return "", []
+    if wrong := _mismatches(form, points, has_title):
+        listed = "\n".join(f"- {w}" for w in wrong)
+        again = (
+            f"\n<summary>\n{unwrap(form.model_dump_json())}\n</summary>\n{prompts.SUMMARY_PROBLEMS}\n{listed}\n"
+            "Write the title and the whole summary again without these problems."
+        )
+        try:
+            second = ask(again)
+            if second.sentences and len(_mismatches(second, points, has_title)) < len(wrong):
+                form = second
+        except BadModelOutput as e:
+            log.warning("Could not correct an executive summary: %s", type(e).__name__)
+
     known = {s.number: s for s in sources}
-    summary = [BriefPoint(text=s.text, cites=s.sources) for s in reply.sentences if s.text.strip()]
-    for sentence in summary:
-        _check("executive_summary", sentence, known)
-    return summary
+    added = [BriefPoint(text=p.text, cites=p.sources) for p in form.added_points]
+    points = [*points, *added]
+    new: dict[str, list[BriefPoint]] = {}
+    for wanted, point in zip(form.added_points, added):
+        if point.text.strip():
+            new.setdefault(wanted.section if wanted.section in SECTIONS else "what_happened", []).append(point)
+    check_points(new, sources)
+    summary = []
+    for sentence in form.sentences:
+        if not sentence.text.strip():
+            continue
+        support = _support(sentence, points)
+        point = BriefPoint(text=sentence.text, cites=sentence.sources)
+        if not sentence.sources and not MARKS.search(sentence.text):
+            point.cites = sorted({n for p in support for n in p.cites})
+        _check("executive_summary", point, known)
+        if not support:
+            point.problems.append("No point below supports this")
+        elif missing := _not_in(sentence.text, support):
+            point.problems.append(f"Not in the points below: {'; '.join(missing)}")
+        summary.append(point)
+    if summary:
+        for name, extra in new.items():
+            for point in extra:
+                _insert(point, sections.setdefault(name, []))
+        used = [p for sentence in form.sentences if sentence.text.strip() for p in _support(sentence, points)]
+        if apart := [p for p in points if p.text.strip() and not any(p is u for u in used)]:
+            for name in SECTIONS:
+                sections[name] = [p for p in sections.get(name, []) if not any(p is a for a in apart)]
+            sections["other_points"] = apart
+    title = _tidy_title(form.title)
+    return ("" if _title_problem(title, form) else title), summary
+
+
+def _insert(point: BriefPoint, among: list[BriefPoint]) -> None:
+    """After the last point that shares a source with it, so that what is said about one event stays together."""
+    place = next((n for n in range(len(among), 0, -1) if set(among[n - 1].cites) & set(point.cites)), len(among))
+    among.insert(place, point)
+
+
+def _numbered(sections: dict[str, list[BriefPoint]], room: int) -> str:
+    """The points as text, numbered in the order in which the brief shows them. The last ones go if there is no room."""
+    lines, number = [], 0
+    for name in SECTIONS:
+        for point in sections.get(name, []):
+            number += 1
+            cites = ", ".join(map(str, point.cites)) or "none"
+            line = f'<point number="{number}" section="{name}" entries="{cites}">{unwrap(point.text)}</point>'
+            if (room := room - len(line) - 1) < 0:
+                return "\n".join(lines)
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _support(sentence: SentenceForm, points: list[BriefPoint]) -> list[BriefPoint]:
+    return [points[n - 1] for n in dict.fromkeys(sentence.points) if 1 <= n <= len(points) and points[n - 1].text.strip()]
+
+
+def _not_in(text: str, points: list[BriefPoint]) -> list[str]:
+    """Figures in a sentence that its points do not have."""
+    given = {_digits(n) for p in points for n in NUMBER.findall(p.text)}
+    found = [n.rstrip(",") for n in NUMBER.findall(MENTIONS.sub("", MARKS.sub("", text)))]
+    return [n for n in dict.fromkeys(found) if _digits(n) not in given]
+
+
+def _mismatches(form: SummaryForm, points: list[BriefPoint], has_title: bool) -> list[str]:
+    """Where the title, the summary and the points do not belong together, in words that the model can act on."""
+    problem = "" if has_title else _title_problem(_tidy_title(form.title), form)
+    wrong, used = [problem] if problem else [], set()
+    points = [*points, *(BriefPoint(text=p.text, cites=p.sources) for p in form.added_points)]
+    fix = "Keep what it says, and name the points that support it or add a point."
+    for number, sentence in enumerate(form.sentences, 1):
+        if not sentence.text.strip():
+            continue
+        support = _support(sentence, points)
+        used |= {id(p) for p in support}
+        if not support:
+            wrong.append(f"Sentence {number} names no point that supports it. {fix}")
+        elif missing := _not_in(sentence.text, support):
+            wrong.append(f"Sentence {number} has figures that are not in the points it names: {'; '.join(missing)}. {fix}")
+    wrong += [f"Point {n} is not covered by any sentence. Give its number with the sentence it adds detail to, or cover it if none fits." for n, p in enumerate(points, 1) if p.text.strip() and id(p) not in used]
+    return wrong
+
+
+def _tidy_title(title: str) -> str:
+    return " ".join(title.split()).strip(" .\"'\u201c\u201d")
+
+
+def _title_problem(title: str, form: SummaryForm) -> str:
+    if not title:
+        return "The title is missing."
+    if len(title) > LONGEST_TITLE:
+        return "The title is too long."
+    if missing := _not_in(title, [BriefPoint(text=s.text) for s in form.sentences]):
+        return f"The title has figures that are not in the summary: {'; '.join(missing)}."
+    return ""
 
 
 def _fitting(sources: list[BriefSource], notes: list[BriefForm], room: int) -> list[BriefSource]:

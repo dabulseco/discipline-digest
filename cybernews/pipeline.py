@@ -246,7 +246,7 @@ def _plain(text: str) -> str:
 
 def unwrap(text: str) -> str:
     """Stop a source from closing the tags it is wrapped in."""
-    return re.sub(r"<(\s*/?\s*(?:source|notes|new|reports?|events?|entry)\b)", r"(\1", text, flags=re.IGNORECASE)
+    return re.sub(r"<(\s*/?\s*(?:source|notes|new|reports?|events?|entry|points?|summary)\b)", r"(\1", text, flags=re.IGNORECASE)
 
 
 def _now() -> datetime:

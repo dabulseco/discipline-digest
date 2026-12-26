@@ -552,7 +552,7 @@ def documents(env):
 
 
 def test_brief_is_saved_with_word_and_web_copies(env, two):
-    request = make_request([two[0].id], title="Attacks: schools")
+    request = make_request([two[0].id], title="Attacks: schools", own_title=True)
     env.queue.add_brief(request)
     env.run()
     names = [f"{request.id} Attacks schools v1.docx", f"{request.id} Attacks schools v1.html", f"{request.id}.json"]

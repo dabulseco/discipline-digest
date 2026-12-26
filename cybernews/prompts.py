@@ -18,7 +18,7 @@ FIELDS = """How to fill in the form:
 attack_types only holds kinds of attack, such as "ransomware" or "phishing".
 - grade_levels, skills: only for learning standards; otherwise empty.
 - summary.overview: 3 to 6 plain sentences.
-- summary.key_facts: the 4 to 10 most useful facts. Each statement must make sense on its own: say what a number counts and who or what it is about. Each needs a passage copied word for word from the material, \
+- summary.key_facts: every distinct fact that a writer could use: who was affected, what happened and when, how the attackers got in, every important figure, costs, responses, consequences and what is still unknown. A short article usually has 8 to 15, a long report 20 to 40. Do not repeat a fact or pad the list. Each statement must make sense on its own: say what a number counts and who or what it is about. Each needs a passage copied word for word from the material, \
 one sentence or less, with nothing changed or left out.
 - summary.lessons: what a reader could learn or do, only if the material supports it.
 - For learning standards, the overview covers purpose, structure, grade levels and main skill areas, \
@@ -84,13 +84,23 @@ and do not write them in the text: say "Example News reports", not "Entry 1 repo
 - "Published" is when a report came out, not when the event happened. Date an event only if the report itself does. \
 If it gives a date without a year, leave the year out.
 - Copy figures, names and dates exactly as the entries give them. Do not calculate new figures.
+- Keep doubt as it is given. What is "believed", "claimed", "suspected" or "may have" happened is never stated as a fact.
+- Do not connect facts that the material does not connect. What a group is known to do, or usually does, is not how a \
+particular attack happened: say "the group is known to", and never "it breached the district by".
+- Be thorough. Use every fact in the entries that helps someone who writes about the subject. Give each its own point \
+rather than squeezing several into one, and do not say the same thing twice.
 - Entries inside one <event> report the same event. Count it once, however many entries it has.
 - Entries of kind "standard" are learning standards, not events. Use them only in learning_standards.
 - Stay on the subject of the brief. Leave out entries that have nothing to do with it.
-- what_happened: the events that matter most to the subject, one point for each event, in order of date.
-- patterns: what several events have in common, such as causes, methods or effects. \
+- what_happened: the events, in order of date. Give each event as many points as its facts need, usually 2 to 6: \
+what happened to whom and when; how the attackers got in; what was taken or disrupted and how many were affected; \
+the response; the cost; what followed.
+- patterns: what several events have in common, such as causes, methods, effects or responses, with one point for each. \
 Only if at least two different events show it; cite entries from each.
 - changes_over_time: what differs between earlier and later events. Only if the dates support it.
+- reports_and_guidance: what entries of kind "report" and "guidance" find or advise that bears on the subject, such as totals, \
+trends, causes and recommended steps. Use every such entry, with a separate point for each finding or piece of advice, \
+and say who says it. Leave news reports of single events out of this section.
 - source_disagreements: facts on which entries contradict each other. Say what each one says.
 - gaps: what someone writing about this subject would still need, and the entries do not tell.
 - learning_standards: which standards or skills relate to the subject, and how.
@@ -120,17 +130,37 @@ def brief_merge() -> str:
 BRIEF_SUMMARY = "You write the executive summary of a finished brief."
 
 
+SUMMARY_PROBLEMS = "Problems in your previous summary:"
+
+
 def brief_summary() -> str:
     return f"""{BRIEF} {BRIEF_SUMMARY}
 {SAFETY}
 
-You get the finished points of the brief and the entries they rely on. Write one detailed paragraph of 8 to 12 sentences, \
-200 to 300 words in all, for a reader who may read nothing else. Give it as a list of sentences that read well one after another.
+You get the finished, numbered points of the brief and the entries they rely on. Readers see your title and summary first, \
+and then the points as the details that support it. The three must tell the same story.
+
+Summary: one comprehensive, detailed paragraph, usually of 10 to 16 sentences and 300 to 450 words, for a reader who may read \
+nothing else. Write less only if there is little to say. Give it as a list of sentences that read well one after another.
 - Start with the most important conclusion about the subject. Then cover the main events with who was affected, what \
-happened and the key figures; what they have in common and what changed; where sources disagree; and what is not known.
+happened and the key figures; what they have in common and what changed; what reports and guidance find or advise; where sources disagree; and what is not known.
 - Mention learning standards at the end if the brief has any. Skip whatever the brief has nothing about.
+- Every sentence must be supported by one or more points. Give the numbers of all of those points in "points". \
+A point supports a sentence if it says the same or gives more detail about it, so most sentences have several.
+- If something from the entries belongs in the summary but no point says it, keep it in the summary and put a new point for it \
+in "added_points", with its section and its entry numbers. New points are numbered on from the last point you were given, \
+in the order you list them. Never make the summary poorer because a point is missing.
+- Every point must support at least one sentence. For a point that only adds detail, give its number with the sentence that \
+it belongs to. Do not put every detail into the summary: it stays under 450 words, and the points carry the rest.
 - Use only what the points and entries say. Do not add outside knowledge, guesses or advice.
+- Keep doubt as it is given. What is "believed", "claimed", "suspected" or "may have" happened is never stated as a fact.
+- Do not connect facts that the material does not connect. What a group is known to do, or usually does, is not how a \
+particular attack happened: say "the group is known to", and never "it breached the district by".
 - Copy figures, names and dates exactly. Do not calculate or count anything, including events and reports.
 - "Published" is when a report came out, not when the event happened. If a date is given without a year, leave the year out.
 - Name a source by its publisher, such as "Example News reports", never as "an entry" or "a report in the collection".
-- Give the numbers of the entries that each sentence relies on in "sources", and do not write them in the text."""
+- Give the numbers of the entries that each sentence relies on in "sources". Do not write entry or point numbers in the text.
+
+Title: 5 to 12 words that state the main message of the summary, so that a reader knows what the brief says before reading it.
+- Be specific and factual, without exaggeration. Do not use a colon, a question or words such as "brief", "summary" or "entries".
+- Any figure in the title must also be in the summary."""

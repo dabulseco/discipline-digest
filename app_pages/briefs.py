@@ -7,7 +7,7 @@ from app_pages import progress
 from cybernews import runner, ui
 from cybernews.briefs import Proposal, changed_sources, propose
 from cybernews.documents import BRIEF_NOTICE, SECTION_TITLES, SUMMARY_TITLE
-from cybernews.models import Brief, BriefPoint, BriefRequest, KeyFact, new_id
+from cybernews.models import UNTITLED, Brief, BriefPoint, BriefRequest, KeyFact, new_id
 from cybernews.settings import load_settings
 from cybernews.store import FolderUnavailable
 
@@ -99,9 +99,10 @@ def start(shown: list[str], context: str, request: dict) -> None:
     if not chosen:
         return
     offered = dict.fromkeys([*shown, *request.pop("already_there", [])])
-    title = state.get("brief_title", "").strip() or request.pop("title")
+    if typed := state.get("brief_title", "").strip():
+        request |= {"title": typed, "own_title": True}
     id = new_id()
-    request = {"series_id": id} | request | {"title": title}
+    request = {"series_id": id, "own_title": False} | request
     excluded = [i for i in offered if i not in chosen]
     ui.get_queue().add_brief(
         BriefRequest(
@@ -130,8 +131,8 @@ def new_brief() -> None:
         st.button("Start over", on_click=stop_choosing)
         rows = {r.id: r for r in index.search()}
         proposals = [Proposal(rows[i], True) for i in picked["ids"] if i in rows]
-        title = picked["question"] or "Selected entries"
-        st.text_input("Title", title, key="brief_title")
+        title = picked["question"] or UNTITLED
+        st.text_input("Title (optional)", key="brief_title", placeholder="Leave empty to have one written from the executive summary")
         # What the search would also have found is not new later on.
         found = matches(picked["question"], None, None, None) if picked["question"] else []
         finish(proposals, title=title, question=picked["question"], already_there=[p.row.id for p in found])
@@ -169,7 +170,11 @@ def refresh(brief: Brief) -> None:
     st.header(f"Refresh: {ui.plain(brief.title)}")
     st.caption("The brief is written again from these entries, as a new version. The versions you have stay as they are.")
     st.button("Cancel", on_click=stop_choosing)
-    kept = brief.model_dump(include={"series_id", "title", "question", "topic_id", "date_from", "date_to"})
+    kept = brief.model_dump(include={"series_id", "question", "topic_id", "date_from", "date_to"})
+    topic = topics.get(brief.topic_id)
+    subject = brief.question or (topic.name if topic else UNTITLED)
+    own = brief.own_title if brief.own_title is not None else brief.title not in (subject, UNTITLED)
+    kept |= {"title": brief.title if own else subject, "own_title": own}
     finish(repeat(brief), version=max(versions) + 1, already_there=brief.excluded_ids, **kept)
 
 
@@ -222,6 +227,10 @@ def show(brief: Brief) -> None:
         f"{coverage({s.event for s in brief.sources if s.event is not None}, len(brief.sources))}. "
         f"Version {brief.version}, {brief.created_at.astimezone().date()}"
     )
+    if brief.question and brief.question != brief.title:
+        st.caption(f"Question: {ui.plain(brief.question)}")
+    elif (topic := topics.get(brief.topic_id)) and topic.name != brief.title:
+        st.caption(f"Topic: {ui.plain(topic.name)}")
     if len(versions) > 1:
         ids = sorted(versions, key=lambda i: versions[i].version, reverse=True)
         other = st.selectbox(

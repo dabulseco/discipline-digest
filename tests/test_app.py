@@ -634,6 +634,11 @@ def written(ready, on_topic, app_env, settings):
     request = make_request(
         [a.id, b.id], excluded_ids=[c.id], title="Education", question=None, topic_id="starter-education-sector"
     )
+    app_env.brief_title = "Education"
+    app_env.sentences = [
+        {"text": "One portal failed.", "points": [1], "sources": [1]},
+        {"text": "It cost 99 dollars.", "points": [2], "sources": [1]},
+    ]
     app_env.fail("m3")
     brief = briefs.write(app_env, settings, request, [a, b], lambda s: None)
     ready.save_brief(brief)
@@ -686,7 +691,7 @@ def test_library_list_becomes_a_brief(ready, on_topic):
     field(at.text_input, "Title").input("My title").run()
     button(at, "Write brief").click().run()
     [request] = queued()
-    assert request.title == "My title" and set(request.entry_ids) == {a.id, b.id} and request.question == "report skimmer"
+    assert request.title == "My title" and request.own_title and set(request.entry_ids) == {a.id, b.id} and request.question == "report skimmer"
     assert set(request.excluded_ids) == {c.id, "2026-12-25-dddddddd"}  # already there, so not new later
 
 
@@ -978,3 +983,39 @@ def test_brief_page_shows_the_summary_and_opens_the_copies(ready, written, monke
 def test_older_brief_says_how_to_get_a_summary(ready, written):
     ready.save_brief(written.model_copy(update={"executive_summary": []}))
     assert "no executive summary" in words(open_page(BRIEFS, brief=written.id))
+
+
+def test_title_left_empty_is_written_with_the_summary(ready, on_topic):
+    at = open_page("streamlit_app.py")
+    button(at, "Create brief from these").click().run()
+    assert field(at.text_input, "Title").value == ""
+    button(at, "Write brief").click().run()
+    [request] = queued()
+    assert not request.own_title
+
+
+@pytest.mark.parametrize(
+    "changes, title, own",
+    [
+        ({"title": "Written before", "own_title": False}, "Education sector", False),
+        ({"title": "My title", "own_title": True}, "My title", True),
+        # From before titles were written with the summary.
+        ({"title": "My title", "own_title": None}, "My title", True),
+        ({"title": "Education sector", "own_title": None}, "Education sector", False),
+        ({"title": "Selected entries", "own_title": None, "topic_id": None}, "Selected entries", False),
+        ({"title": "Written before", "own_title": False, "topic_id": None}, "Selected entries", False),
+    ],
+)
+def test_refresh_writes_a_new_title_unless_the_user_typed_it(ready, written, changes, title, own):
+    ready.save_brief(written.model_copy(update=changes))
+    at = open_page(BRIEFS, brief=written.id)
+    button(at, "Refresh").click().run()
+    button(at, "Write brief").click().run()
+    [request] = queued()
+    assert (request.title, request.own_title) == (title, own)
+
+
+def test_brief_still_says_what_was_asked(ready, written):
+    assert "Topic: Education sector" in words(open_page(BRIEFS, brief=written.id))
+    ready.save_brief(written.model_copy(update={"question": "What failed?"}))
+    assert f"Question: {ui.plain('What failed?')}" in words(open_page(BRIEFS, brief=written.id))

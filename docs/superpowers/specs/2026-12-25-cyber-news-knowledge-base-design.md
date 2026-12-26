@@ -181,11 +181,13 @@ Web text is untrusted. Prompts present it as material to analyze, models get no 
 1. The user picks a topic or types what they are writing about, and optionally a date range.
 2. The app proposes matching entries, grouped by incident. The user includes or excludes them.
 3. The three models draft from the selected entries and the primary merges, as with entries. A "primary only, faster" switch is offered. **(call)**
-4. Sections: what happened, patterns, what changed over time, where sources disagree, gaps in the collection.
+4. Sections: what happened, patterns, what changed over time, what reports and guidance say, where sources disagree, gaps in the collection.
 5. Every point cites entries, such as [1][4]. Code checks that citations refer to selected entries and flags points with none.
 6. Repeat coverage of one incident counts as one event, with all its sources listed.
+7. The primary then writes the executive summary and the title from the finished points. A title that the user typed is kept.
+8. Each summary sentence names the points that support it. Code checks that there is one, that it has the sentence's figures, and that every point is used. The summary comes first: if it needs something that no point says, a point is added rather than the summary cut. The model gets one chance to correct what does not match. After that, unsupported sentences are flagged and unused points go under "Other details, not in the summary".
 
-Briefs save the question, filters, entry ids and revisions, models and text. They show how many new matching entries have arrived since. Export as Markdown with a source list.
+Briefs save the question, filters, entry ids and revisions, models and text. They show how many new matching entries have arrived since. Each is also saved as a Word file and a web page.
 
 **Refresh** repeats the original search over the whole collection. It shows the original selection plus new matches (ticked and marked "new"), and keeps earlier exclusions unticked. After the user reviews the list, the brief is written again from the entries, never from the old brief, and saved as a new version. **(call)**
 

@@ -139,7 +139,7 @@ class Incident(BaseModel):
     updated_at: Moment
 
 
-SECTIONS = ("what_happened", "patterns", "changes_over_time", "source_disagreements", "gaps", "learning_standards")
+SECTIONS = ("what_happened", "patterns", "changes_over_time", "reports_and_guidance", "source_disagreements", "gaps", "learning_standards")
 
 
 class BriefPoint(BaseModel):
@@ -165,11 +165,15 @@ class BriefSource(BaseModel):
     skills: list[str] = Field(default_factory=list)
 
 
+UNTITLED = "Selected entries"
+
+
 class BriefRequest(BaseModel):
     id: str
     series_id: str  # the same for every version of one brief
     version: int = 1
-    title: str
+    title: str  # until the brief is written: what was typed, the question, the topic, or UNTITLED
+    own_title: bool | None = None  # typed by the user, so kept; None in briefs from before this was recorded
     question: str | None = None
     topic_id: str | None = None
     date_from: date | None = None

@@ -8,7 +8,7 @@ from cybernews.briefs import changed_sources, check_points, propose, write
 from cybernews.edits import apply_edits
 from cybernews.index import Index
 from cybernews.llm import ModelMissing, PromptTooLong
-from cybernews.models import BriefPoint, BriefSource, KeyFact, Summary
+from cybernews.models import SECTIONS, BriefPoint, BriefSource, KeyFact, Summary
 from cybernews.pipeline import MergeFailed, NotEnoughDrafts
 from tests.conftest import NOW, make_brief, make_entry, make_request
 
@@ -331,6 +331,7 @@ def test_points_left_out_between_groups_are_recorded(fake_llm, settings):
 
 
 def test_executive_summary_is_written_last_and_checked(fake_llm, settings):
+    fake_llm.sentences.append({"text": "It cost 99 dollars [1].", "points": [1], "sources": []})
     brief = write(fake_llm, settings, make_request([entry("a").id]), [entry("a")], lambda state: None)
     first, second = brief.executive_summary
     assert (first.text, first.cites, first.problems) == ("One portal failed.", [1], [])
@@ -364,3 +365,149 @@ def test_event_dated_after_its_reports_is_flagged(text, flagged):
     check_points({"what_happened": [point]}, [source])
     late = [p for p in point.problems if "after the cited sources" in p]
     assert late == ([f"Date is after the cited sources came out: {flagged}"] if flagged else [])
+
+
+# Title, summary and points belong together
+
+
+def summary_calls(fake_llm):
+    return [user for _, system, user in fake_llm.calls if prompts.BRIEF_SUMMARY in system]
+
+
+def test_title_comes_from_the_summary(brief, fake_llm):
+    fake_llm.brief_title = ' "Portal  outage disrupts a college." '
+    result = brief(entry("a"), title="Selected entries", question=None)
+    assert result.title == "Portal outage disrupts a college"
+    assert "Selected entries" not in "".join(user for _, _, user in fake_llm.calls)
+
+
+@pytest.mark.parametrize("written", ["Another title", ""])  # a missing one is not a problem, because it is not needed
+def test_title_typed_by_the_user_is_kept(brief, fake_llm, written):
+    fake_llm.brief_title = written
+    result = brief(entry("a"), title="My title", own_title=True, question=None)
+    assert result.title == "My title" and len(summary_calls(fake_llm)) == 1
+    assert "The brief is about: My title" in fake_llm.text_sent_to("m2")
+
+
+@pytest.mark.parametrize("title", ["", "word " * 40, "Attack hits 7,000 schools"])
+def test_unusable_title_is_asked_for_again_and_then_not_used(brief, fake_llm, title):
+    fake_llm.brief_title = title
+    assert brief(entry("a"), title="Ransomware").title == "Ransomware"
+    assert len(summary_calls(fake_llm)) == 2
+
+
+def test_failed_summary_keeps_the_first_title_and_every_section(brief, fake_llm):
+    fake_llm.summary_fails = True
+    result = brief(entry("a"), title="Ransomware")
+    assert result.title == "Ransomware" and list(result.sections) == list(SECTIONS)
+
+
+TWO_POINTS = {
+    "what_happened": [{"text": "A portal went offline for 3 days.", "sources": [1]}],
+    "gaps": [{"text": "The cost is not known.", "sources": []}],
+}
+
+
+def test_summary_that_matches_its_points_is_written_once(brief, fake_llm):
+    fake_llm.brief = TWO_POINTS
+    fake_llm.sentences = [{"text": "A portal was offline for 3 days, at unknown cost.", "points": [1, 2], "sources": [1]}]
+    result = brief(entry("a", title="Offline for 3 days"))
+    assert len(summary_calls(fake_llm)) == 1 and result.executive_summary[0].problems == []
+    assert [len(p) for p in result.sections.values()] == [1, 0, 0, 0, 0, 1, 0]
+
+
+def test_summary_is_corrected_when_a_point_is_not_covered(brief, fake_llm):
+    fake_llm.brief = TWO_POINTS
+    fixed = [*fake_llm.sentences, {"text": "The cost is unknown.", "points": [2], "sources": [1]}]
+    fake_llm.second_summary = {"title": "Better title", "sentences": fixed}
+    result = brief(entry("a"))
+    first, second = summary_calls(fake_llm)
+    assert "Point 2 is not covered by any sentence" in second and "Point 1 is not" not in second
+    assert result.title == "Better title" and len(result.executive_summary) == 2
+    assert "other_points" not in result.sections
+
+
+def test_point_that_stays_outside_the_summary_is_set_apart_not_lost(brief, fake_llm):
+    fake_llm.brief = TWO_POINTS
+    result = brief(entry("a"))
+    assert [p.text for p in result.sections["other_points"]] == ["The cost is not known."]
+    assert result.sections["gaps"] == [] and len(result.sections["what_happened"]) == 1
+
+
+@pytest.mark.parametrize(
+    "sentence, problem",
+    [
+        ({"text": "It is getting worse.", "points": [], "sources": [1]}, "No point below supports this"),
+        ({"text": "It is getting worse.", "points": [9], "sources": [1]}, "No point below supports this"),
+        ({"text": "It lasted 3 days.", "points": [1], "sources": [1]}, "Not in the points below: 3"),
+    ],
+)
+def test_sentence_without_support_in_the_points_is_flagged(brief, fake_llm, sentence, problem):
+    fake_llm.sentences.append(sentence)
+    result = brief(entry("a", title="Offline for 3 days"))
+    assert len(summary_calls(fake_llm)) == 2
+    assert [s.problems for s in result.executive_summary] == [[], [problem]]
+
+
+def test_worse_second_summary_is_not_used(brief, fake_llm):
+    fake_llm.brief = TWO_POINTS
+    fake_llm.second_summary = {"title": "", "sentences": []}
+    assert brief(entry("a")).executive_summary[0].text == "One portal failed."
+
+
+def test_sentence_without_sources_takes_those_of_its_points(brief, fake_llm):
+    fake_llm.sentences = [{"text": "One portal failed.", "points": [1]}]
+    assert brief(entry("a")).executive_summary[0] == BriefPoint(text="One portal failed.", cites=[1])
+
+
+def test_summary_can_add_the_points_it_needs(brief, fake_llm):
+    """The summary is not cut down to the points there are; points are added to support it."""
+    fake_llm.brief = {
+        "what_happened": [{"text": "A portal failed.", "sources": [1]}, {"text": "A bank failed.", "sources": [2]}],
+    }
+    fake_llm.sentences = [
+        {"text": "A portal failed for 3 days.", "points": [1, 3], "sources": [1]},
+        {"text": "A bank failed.", "points": [2], "sources": [2]},
+        {"text": "Costs are unknown.", "points": [4], "sources": [1]},
+    ]
+    fake_llm.added_points = [
+        {"section": "what_happened", "text": "It lasted 3 days.", "sources": [1]},
+        {"section": "gaps", "text": "Nobody gives the cost.", "sources": []},
+    ]
+    first = entry("a", title="Offline for 3 days", published_on=date(2026, 1, 1))
+    result = brief(first, entry("b", published_on=date(2026, 2, 1)))
+    assert len(summary_calls(fake_llm)) == 1 and [s.problems for s in result.executive_summary] == [[], [], []]
+    # An added point follows the others about the same source.
+    assert [p.text for p in result.sections["what_happened"]] == ["A portal failed.", "It lasted 3 days.", "A bank failed."]
+    assert [p.text for p in result.sections["gaps"]] == ["Nobody gives the cost."]
+
+
+def test_added_points_are_checked_like_the_others(brief, fake_llm):
+    fake_llm.sentences = [{"text": "One portal failed.", "points": [1, 2, 3], "sources": [1]}]
+    fake_llm.added_points = [
+        {"section": "no such section", "text": "It hit 7,000 people.", "sources": [1]},
+        {"section": "patterns", "text": " ", "sources": []},
+    ]
+    result = brief(entry("a"))
+    added = result.sections["what_happened"][1]
+    assert added.text == "It hit 7,000 people." and "7,000" in added.problems[0] and result.sections["patterns"] == []
+
+
+def test_blank_added_point_supports_nothing(brief, fake_llm):
+    fake_llm.sentences.append({"text": "It got worse.", "points": [2], "sources": [1]})
+    fake_llm.added_points = [{"section": "patterns", "text": " ", "sources": []}]
+    assert brief(entry("a")).executive_summary[1].problems == ["No point below supports this"]
+
+
+def test_correction_asks_for_a_point_rather_than_a_shorter_summary(brief, fake_llm):
+    fake_llm.sentences.append({"text": "It lasted 3 days.", "points": [], "sources": [1]})
+    brief(entry("a"))
+    assert "add a point" in summary_calls(fake_llm)[1]
+
+
+def test_reports_and_guidance_have_their_own_section(brief, fake_llm):
+    fake_llm.brief = {"reports_and_guidance": [{"text": "A yearly report counts more scams.", "sources": [1]}]}
+    result = brief(entry("a", kind="report"))
+    assert [p.text for p in result.sections["reports_and_guidance"]] == ["A yearly report counts more scams."]
+    assert 'section="reports_and_guidance"' in summary_calls(fake_llm)[0]
+    assert "- reports_and_guidance:" in prompts.brief_draft() and "reports and guidance" in prompts.brief_summary()
