@@ -3,7 +3,7 @@ from datetime import date, datetime, timezone
 
 import pytest
 
-from cybernews.models import Draft, Entry, Extraction, KeyFact, Summary
+from cybernews.models import Brief, BriefPoint, BriefSource, Draft, Entry, Extraction, KeyFact, Summary
 
 NOW = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
 
@@ -35,6 +35,27 @@ def make_request(entry_ids, **changes):
     id = new_id()
     values = dict(id=id, series_id=id, title="Attacks on schools", question="attacks on schools", entry_ids=entry_ids)
     return BriefRequest(**{**values, **changes})
+
+
+def make_brief(**changes):
+    source = BriefSource(
+        number=1, entry_id="2026-12-25-a1b2c3d4", event=1, title="An outage", kind="news", publisher="Example News",
+        published_on=None, url="https://example.com/a", overview="O", facts=[],
+    )  # fmt: skip
+    values = dict(
+        created_at=NOW,
+        sections={
+            "what_happened": [BriefPoint(text="A portal failed.", cites=[1, 4])],
+            "patterns": [],
+            "gaps": [BriefPoint(text="Costs.", problems=["No source cited"])],
+        },
+        sources=[source],
+        draft_models=["m1"],
+        failed_models=[],
+        primary_model="m1",
+        read_in_groups=False,
+    )
+    return Brief(**{**make_request(["2026-12-25-a1b2c3d4"]).model_dump(), **values, **changes})
 
 
 def make_entry(id="2026-12-25-a1b2c3d4", **changes) -> Entry:
@@ -102,6 +123,9 @@ class FakeLLM:
         self.victim: str | None = "Example State"
         self.brief = {"what_happened": [{"text": "A portal went offline.", "sources": [1]}]}
 
+        self.sentences = [{"text": "One portal failed.", "sources": [1]}, {"text": "It cost 99 dollars [1].", "sources": []}]
+        self.summary_fails = False
+
     def list_models(self):
         from cybernews.llm import OllamaUnavailable
 
@@ -120,6 +144,10 @@ class FakeLLM:
         if system.startswith(prompts.BRIEF):
             if model in self.failing or (self.merge_fails and prompts.BRIEF_MERGE in system):
                 raise BadModelOutput(f"{model} failed")
+            if prompts.BRIEF_SUMMARY in system:
+                if self.summary_fails:
+                    raise BadModelOutput("summary failed")
+                return schema.model_validate({"sentences": self.sentences})
             return schema.model_validate(self.brief)
         if system.startswith(prompts.SAME_EVENT):
             if self.event_check_fails:

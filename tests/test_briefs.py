@@ -109,14 +109,14 @@ def test_reports_of_one_event_are_given_together(brief, fake_llm):
 
 def test_three_drafts_are_merged(brief, fake_llm):
     result = brief(entry("a"))
-    assert [m for m, _, _ in fake_llm.calls] == ["m1", "m2", "m3", "m1"]
+    assert [m for m, _, _ in fake_llm.calls] == ["m1", "m2", "m3", "m1", "m1"]  # the last two combine and summarize
     assert result.sections["what_happened"] == [BriefPoint(text="A portal went offline.", cites=[1], problems=[])]
     assert (result.draft_models, result.failed_models, result.read_in_groups) == (["m1", "m2", "m3"], [], False)
 
 
 def test_primary_only_is_one_reading(brief, fake_llm):
     result = brief(entry("a"), primary_only=True)
-    assert [m for m, _, _ in fake_llm.calls] == ["m1"] and result.draft_models == ["m1"]
+    assert [m for m, _, _ in fake_llm.calls] == ["m1", "m1"] and result.draft_models == ["m1"]
 
 
 def test_one_failed_draft_is_named(brief, fake_llm):
@@ -328,3 +328,18 @@ def test_points_left_out_between_groups_are_recorded(fake_llm, settings):
     request = make_request([e.id for e in entries], primary_only=True)
     brief = write(fake_llm, settings, request, entries, lambda state: None)
     assert brief.read_in_groups and brief.points_left_out
+
+
+def test_executive_summary_is_written_last_and_checked(fake_llm, settings):
+    brief = write(fake_llm, settings, make_request([entry("a").id]), [entry("a")], lambda state: None)
+    first, second = brief.executive_summary
+    assert (first.text, first.cites, first.problems) == ("One portal failed.", [1], [])
+    assert (second.text, second.cites) == ("It cost 99 dollars.", [1]) and "99" in second.problems[0]
+    model, system, user = fake_llm.calls[-1]
+    assert model == "m1" and prompts.BRIEF_SUMMARY in system and "A portal went offline." in user
+
+
+def test_failed_executive_summary_does_not_lose_the_brief(fake_llm, settings):
+    fake_llm.summary_fails = True
+    brief = write(fake_llm, settings, make_request([entry("a").id]), [entry("a")], lambda state: None)
+    assert brief.executive_summary == [] and brief.sections["what_happened"]

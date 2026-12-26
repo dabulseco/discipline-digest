@@ -13,7 +13,7 @@ from typing import Literal, TypeVar
 
 from pydantic import ValidationError
 
-from . import files
+from . import documents, files
 from .models import FORMAT_VERSION, Brief, Entry, Incident, Topic, new_id
 from .settings import app_dir
 
@@ -26,6 +26,7 @@ WHERE_TO_COMPARE = {
     Topic: "Another copy of topic “{}”. Open the Topics page to compare.",
     Incident: "Another copy of event “{}”. Open one of its reports in the Library to compare.",
 }
+COPIES = {".docx": documents.as_word, ".html": documents.as_html}
 SYSTEM_FILES = {".ds_store", "desktop.ini", "thumbs.db", "icon\r", ".localized"}
 STARTER_TOPICS = {
     "Ransomware": "Attacks that lock or steal data and demand payment.",
@@ -376,6 +377,20 @@ class Store:
     def save_brief(self, brief: Brief) -> None:
         self._write(self.path / "briefs" / f"{brief.id}.json", brief.model_dump_json(indent=2))
 
+    def documents(self, brief: Brief) -> list[Path]:
+        """The Word file and web page made from a brief, if they are there."""
+        found = [p for end in COPIES for p in (self.path / "briefs").glob(f"{brief.id} *{end}")]
+        return sorted(found, key=lambda p: (list(COPIES).index(p.suffix), p.name))
+
+    def save_documents(self, brief: Brief) -> list[Path]:
+        """Make the copies that are missing. One that is there may hold someone's changes, so it is left alone."""
+        self._require_folder()
+        there = {p.suffix for p in self.documents(brief)}
+        for end, make in COPIES.items():
+            if end not in there:
+                self._write(self.path / "briefs" / f"{documents.file_name(brief)}{end}", make(brief))
+        return self.documents(brief)
+
     def fingerprint(self) -> str:
         """Changes whenever an entry, topic or incident file does."""
         self._require_folder()
@@ -410,10 +425,10 @@ class Store:
         if not (self.path / "items").is_dir():
             raise FolderUnavailable(f"The shared folder is not available: {self.path}")
 
-    def _write(self, path: Path, text: str) -> None:
+    def _write(self, path: Path, content: str | bytes) -> None:
         temporary = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
         try:
-            temporary.write_text(text, encoding="utf-8", newline="\n")
+            temporary.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
             files.replace(temporary, path)
         except OSError as e:
             with suppress(OSError):

@@ -961,3 +961,20 @@ def test_turning_icon_covers_work_that_is_not_in_the_queue(ready):
         [status] = open_page("streamlit_app.py").status
     assert "Preparing" in status.label
     assert not open_page("streamlit_app.py").status
+
+
+def test_brief_page_shows_the_summary_and_opens_the_copies(ready, written, monkeypatch):
+    opened = []
+    monkeypatch.setattr(ui, "open_file", opened.append)
+    at = open_page(BRIEFS, brief=written.id)
+    assert "Executive summary" in words(at) and any("One portal failed" in m.value and "It cost 99" in m.value for m in at.markdown)
+    button(at, "Save as Word and web page").click().run()
+    assert not at.exception and "briefs folder" in words(at)
+    button(at, "Open Word file").click().run()
+    button(at, "Open web page").click().run()
+    assert [p.suffix for p in opened] == [".docx", ".html"] and all(p.name.startswith(written.id) for p in opened)
+
+
+def test_older_brief_says_how_to_get_a_summary(ready, written):
+    ready.save_brief(written.model_copy(update={"executive_summary": []}))
+    assert "no executive summary" in words(open_page(BRIEFS, brief=written.id))

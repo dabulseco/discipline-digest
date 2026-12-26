@@ -6,11 +6,15 @@ import streamlit as st
 from app_pages import progress
 from cybernews import runner, ui
 from cybernews.briefs import Proposal, changed_sources, propose
-from cybernews.export import BRIEF_NOTICE, SECTION_TITLES, brief_markdown
+from cybernews.documents import BRIEF_NOTICE, SECTION_TITLES, SUMMARY_TITLE
 from cybernews.models import Brief, BriefPoint, BriefRequest, KeyFact, new_id
 from cybernews.settings import load_settings
 from cybernews.store import FolderUnavailable
 
+COPIES = {
+    ".docx": ("Open Word file", ":material/description:"),
+    ".html": ("Open web page", ":material/language:"),
+}
 CHANGES = {"changed": "Source entry has changed", "deleted": "Source entry was deleted", "missing": "Source entry is not on this computer"}
 
 drawn_at = datetime.now(timezone.utc)  # anything added later was not on the screen
@@ -176,8 +180,19 @@ def cite(number: int, brief: Brief) -> str:
     return rf"[\[{number}\]](/?entry={brief.sources[number - 1].entry_id})"
 
 
+def sentence(point: BriefPoint, brief: Brief) -> str:
+    return f"{ui.plain(point.text)} {''.join(cite(n, brief) for n in point.cites)}".strip()
+
+
+def attempt(action, *args) -> None:
+    try:
+        action(*args)
+    except (OSError, FolderUnavailable) as e:
+        st.session_state.copy_error = str(e)
+
+
 def show_point(point: BriefPoint, brief: Brief) -> None:
-    st.markdown(f"- {ui.plain(point.text)} {''.join(cite(n, brief) for n in point.cites)}")
+    st.markdown(f"- {sentence(point, brief)}")
     for problem in point.problems:
         st.markdown(f":orange[:material/warning: {ui.plain(problem)}]")
 
@@ -221,14 +236,29 @@ def show(brief: Brief) -> None:
             st.rerun()
     with st.container(horizontal=True, vertical_alignment="center"):
         st.button("Refresh", icon=":material/refresh:", on_click=start_refresh, args=(brief,))
-        name = f"brief-{brief.id}.md"
-        st.download_button("Download", lambda: brief_markdown(brief), name, mime="text/markdown", on_click="ignore")
+        copies = store.documents(brief)
+        for copy in copies:
+            label, icon = COPIES[copy.suffix]
+            st.button(label, key=copy.name, icon=icon, on_click=attempt, args=(ui.open_file, copy))
+        if len({c.suffix for c in copies}) < len(COPIES):
+            st.button("Save as Word and web page", icon=":material/save:", on_click=attempt, args=(store.save_documents, brief))
         proposals = repeat(brief)
         if new := sum(p.is_new for p in proposals):
             st.markdown(f"{new} new matching {'entry' if new == 1 else 'entries'}")
         if late := sum(p.is_late for p in proposals):
             st.markdown(f"{late} older {'entry also matches' if late == 1 else 'entries also match'} now")
+    if error := st.session_state.pop("copy_error", None):
+        st.error(ui.plain(error))
+    if copies:
+        st.caption(ui.plain(f"In the briefs folder of the collection: {', '.join(c.name for c in copies)}"))
     st.info(BRIEF_NOTICE, icon=":material/info:")
+    if brief.executive_summary:
+        st.subheader(SUMMARY_TITLE)
+        st.markdown(" ".join(sentence(s, brief) for s in brief.executive_summary))
+        for problem in dict.fromkeys(p for s in brief.executive_summary for p in s.problems):
+            st.markdown(f":orange[:material/warning: {ui.plain(problem)}]")
+    else:
+        st.caption("This version has no executive summary. Refresh the brief to get a new version with one.")
     for name, title in SECTION_TITLES.items():
         if points := brief.sections.get(name):
             st.subheader(title)

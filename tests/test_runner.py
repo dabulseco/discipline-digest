@@ -12,6 +12,7 @@ from cybernews.incidents import join
 from cybernews.index import Index
 from cybernews.jobs import JobQueue
 from cybernews.models import KeyFact
+from cybernews.store import FolderUnavailable
 from tests.conftest import NOW, FakeLLM, make_entry, make_extraction, make_request
 from tests.test_extract import fixture, pdf, WORDS
 
@@ -544,3 +545,36 @@ def test_later_entries_do_not_crowd_out_earlier_ones(env):
     env.run()
     asked = [user for _, system, user in env.llm.calls if system.startswith(prompts.SAME_EVENT)]
     assert [user.count("<report ") for user in asked] == [1, 2, 3, 4, 5, 5, 5]
+
+
+def documents(env):
+    return sorted(p.name for p in (env.store.path / "briefs").iterdir())
+
+
+def test_brief_is_saved_with_word_and_web_copies(env, two):
+    request = make_request([two[0].id], title="Attacks: schools")
+    env.queue.add_brief(request)
+    env.run()
+    names = [f"{request.id} Attacks schools v1.docx", f"{request.id} Attacks schools v1.html", f"{request.id}.json"]
+    assert documents(env) == names
+
+
+def test_copies_are_made_after_an_interruption(env, two, monkeypatch):
+    env.queue.add_brief(make_request([two[0].id]))
+    with monkeypatch.context() as m:
+        m.setattr(env.store, "save_documents", lambda brief: (_ for _ in ()).throw(KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            env.run()
+    assert len(documents(env)) == 1
+    env.run()
+    assert len(documents(env)) == 3 and len(env.store.briefs()) == 1
+
+
+def test_brief_counts_as_done_if_only_its_copies_fail(env, two, monkeypatch):
+    def full(brief):
+        raise FolderUnavailable("No space left.")
+
+    monkeypatch.setattr(env.store, "save_documents", full)
+    job = env.queue.add_brief(make_request([two[0].id]))
+    env.run()
+    assert env.queue.get(job.id).state == "done" and "No space left" in env.queue.get(job.id).message

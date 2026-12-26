@@ -1,5 +1,6 @@
 """Briefs that combine many entries, with checks that do not rely on a model."""
 
+import logging
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +17,7 @@ from .models import SECTIONS, Brief, BriefPoint, BriefRequest, BriefSource, Entr
 from .pipeline import SMALLEST_PART, MergeFailed, NotEnoughDrafts, limits, shrinking, unwrap
 from .settings import Settings
 
+log = logging.getLogger("cybernews")
 MOST_PROPOSED = 30
 TICKED = 10
 # Words that say nothing about the subject of a question.
@@ -43,6 +45,10 @@ class BriefForm(Tidy):
     source_disagreements: list[PointForm] = Field(default_factory=list)
     gaps: list[PointForm] = Field(default_factory=list)
     learning_standards: list[PointForm] = Field(default_factory=list)
+
+
+class SummaryForm(Tidy):
+    sentences: list[PointForm] = Field(default_factory=list)
 
 
 # Choosing entries
@@ -156,9 +162,11 @@ def write(
         for name in SECTIONS
     }
     check_points(sections, sources)
+    summary = _summarize(llm, models[settings.primary_model], subject, sections, sources) if any(sections.values()) else []
     return Brief(
         **request.model_dump(),
         created_at=datetime.now(timezone.utc),
+        executive_summary=summary,
         sections=sections,
         sources=sources,
         draft_models=names,
@@ -257,17 +265,46 @@ def _merge(
 
     def attempt(room: int) -> tuple[BriefForm, bool]:
         notes, cut = _forms(drafts, room * 2 // 3)
-        cited = {n for d in drafts for name in SECTIONS for p in getattr(d, name) for n in p.sources}
-        left = room - len(notes)
-        fitting = []
-        for source in sorted(sources, key=lambda s: s.number not in cited):  # cited ones matter most
-            if (size := len(_as_text([source])) + 1) <= left:
-                fitting.append(source)
-                left -= size
-        user = f"{subject}\n{notes}\n{_as_text(sorted(fitting, key=lambda s: s.number))}"
+        user = f"{subject}\n{notes}\n{_as_text(_fitting(sources, drafts, room - len(notes)))}"
         return llm.chat_json(model.name, prompts.brief_merge(), user, BriefForm, num_ctx), cut
 
     return shrinking(room - len(subject) - 2, attempt)
+
+
+def _summarize(
+    llm: LLM, model: ModelInfo, subject: str, sections: dict[str, list[BriefPoint]], sources: list[BriefSource]
+) -> list[BriefPoint]:
+    """Written from the finished brief, so that the two agree. Without it, the brief is still worth keeping."""
+    num_ctx, room = limits(model)
+    points = {name: [PointForm(text=p.text, sources=p.cites) for p in found] for name, found in sections.items()}
+    form = BriefForm(**points)
+
+    def attempt(room: int) -> SummaryForm:
+        notes, _ = _forms([form], room * 2 // 3)
+        user = f"{subject}\n{notes}\n{_as_text(_fitting(sources, [form], room - len(notes)))}"
+        return llm.chat_json(model.name, prompts.brief_summary(), user, SummaryForm, num_ctx)
+
+    try:
+        reply = shrinking(room - len(subject) - 2, attempt)
+    except BadModelOutput as e:
+        log.warning("Could not write an executive summary: %s", type(e).__name__)
+        return []
+    known = {s.number: s for s in sources}
+    summary = [BriefPoint(text=s.text, cites=s.sources) for s in reply.sentences if s.text.strip()]
+    for sentence in summary:
+        _check("executive_summary", sentence, known)
+    return summary
+
+
+def _fitting(sources: list[BriefSource], notes: list[BriefForm], room: int) -> list[BriefSource]:
+    """As many entries as there is room for. Those that the notes cite matter most."""
+    cited = {n for form in notes for name in SECTIONS for p in getattr(form, name) for n in p.sources}
+    fitting = []
+    for source in sorted(sources, key=lambda s: s.number not in cited):
+        if (size := len(_as_text([source])) + 1) <= room:
+            fitting.append(source)
+            room -= size
+    return sorted(fitting, key=lambda s: s.number)
 
 
 def _groups(sources: list[BriefSource], room: int) -> list[list[BriefSource]]:
@@ -337,19 +374,22 @@ def check_points(sections: dict[str, list[BriefPoint]], sources: list[BriefSourc
     moved = []
     for name, points in sections.items():
         for point in points:
-            marks = [int(n) for group in MARKS.findall(point.text) for n in group.split(",")]
-            text = re.sub(r"(?:\s*,)+(?=\s*[.,;]|\s*$)", "", MARKS.sub("", point.text)) if marks else point.text
-            point.text = " ".join(text.split())
-            mentions = [int(n) for group in MENTIONS.findall(point.text) for n in re.findall(r"\d+", group)]
-            cites = sorted({*point.cites, *marks, *mentions})
-            point.cites = [n for n in cites if n in known]
-            unknown = [n for n in cites if n not in known]
-            point.problems = _problems(name, point, unknown, known)
+            _check(name, point, known)
         if name not in ("gaps", "learning_standards"):
             moved += [p for p in points if p.cites and all(known[n].kind == "standard" for n in p.cites)]
             sections[name] = [p for p in points if not any(p is m for m in moved)]
     if moved:
         sections["learning_standards"] = [*sections.get("learning_standards", []), *moved]
+
+
+def _check(section: str, point: BriefPoint, known: dict[int, BriefSource]) -> None:
+    marks = [int(n) for group in MARKS.findall(point.text) for n in group.split(",")]
+    text = re.sub(r"(?:\s*,)+(?=\s*[.,;]|\s*$)", "", MARKS.sub("", point.text)) if marks else point.text
+    point.text = " ".join(text.split())
+    mentions = [int(n) for group in MENTIONS.findall(point.text) for n in re.findall(r"\d+", group)]
+    cites = sorted({*point.cites, *marks, *mentions})
+    point.cites = [n for n in cites if n in known]
+    point.problems = _problems(section, point, [n for n in cites if n not in known], known)
 
 
 def _problems(section: str, point: BriefPoint, unknown: list[int], known: dict[int, BriefSource]) -> list[str]:

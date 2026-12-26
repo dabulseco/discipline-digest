@@ -1,8 +1,12 @@
 """Small helpers shared by the Streamlit pages."""
 
+import os
 import re
+import subprocess
+import sys
 import time
 from datetime import date, timedelta
+from pathlib import Path
 
 import streamlit as st
 
@@ -41,6 +45,14 @@ def with_chosen(options: list, key: str) -> list:
     """The options of a widget, with what is chosen in it. Streamlit forgets a choice that is no longer an option."""
     chosen = st.session_state.get(key) or []
     return list(dict.fromkeys([*options, *(chosen if isinstance(chosen, list) else [chosen])]))
+
+
+def open_file(path: Path) -> None:
+    """In the program that this computer uses for such files. The app and its user are on the same computer."""
+    if sys.platform == "win32":
+        os.startfile(path)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
 
 
 def entries(number: int) -> str:
