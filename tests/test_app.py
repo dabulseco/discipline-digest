@@ -245,3 +245,13 @@ def test_small_context_model_is_pointed_out(app_env):
     save_settings(Settings(draft_models=["m1", "m2"], primary_model="m2"))
     shown = words(open_page("app_pages/settings.py"))
     assert "m1" in shown and "long sources" in shown
+
+
+def test_progress_wording_fits_any_number_of_drafts(ready):
+    save_settings(load_settings().model_copy(update={"draft_models": ["m1"]}))
+    queue = ui.get_queue()
+    job = queue.add_link("https://example.com/a")
+    for state, expected in (("summarizing", "Writing drafts"), ("merging", "Writing the final summary")):
+        queue.set_state(job.id, state)
+        shown = words(open_page("app_pages/add.py"))
+        assert expected in shown and "three" not in shown

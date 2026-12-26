@@ -8,8 +8,8 @@ from cybernews.urls import canonical_url, is_link, parse_lines
 STATES = {
     "waiting": ":material/schedule: Waiting",
     "reading": ":material/download: Reading",
-    "summarizing": ":material/edit_note: Writing three drafts",
-    "merging": ":material/merge: Combining",
+    "summarizing": ":material/edit_note: Writing drafts",
+    "merging": ":material/merge: Writing the final summary",
     "done": ":material/check_circle: Done",
     "needs_attention": ":material/error: Needs attention",
 }
