@@ -11,17 +11,27 @@ DEFAULT_PORTS = {"http": 80, "https": 443}
 
 @dataclass(frozen=True)
 class ParsedLine:
-    kind: Literal["link", "search"]
+    kind: Literal["link", "search", "invalid"]
     text: str
 
 
 def parse_lines(text: str) -> list[ParsedLine]:
     lines = [line.strip() for line in text.lstrip("\ufeff").splitlines()]
-    return [
-        ParsedLine("link" if re.fullmatch(r"https?://\S+", line, re.IGNORECASE) else "search", line)
-        for line in lines
-        if line
-    ]
+    return [ParsedLine(_kind(line), line) for line in lines if line]
+
+
+def is_link(text: str) -> bool:
+    return _kind(text.strip()) == "link"
+
+
+def _kind(line: str) -> Literal["link", "search", "invalid"]:
+    if not re.fullmatch(r"https?://\S+", line, re.IGNORECASE):
+        return "search"
+    try:
+        canonical_url(line)
+        return "link" if urlsplit(line).hostname else "invalid"
+    except ValueError:  # for example https://bad[.]com, written that way so nobody clicks it
+        return "invalid"
 
 
 def canonical_url(url: str) -> str:

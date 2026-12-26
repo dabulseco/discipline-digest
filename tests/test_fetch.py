@@ -114,3 +114,15 @@ def test_unknown_site_is_explained(monkeypatch):
     with pytest.raises(FetchError) as e:
         fetch("https://example.com/")
     assert e.value.reason == "network"
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectTimeout, httpx.ConnectError])
+def test_next_address_is_tried_if_the_first_does_not_answer(monkeypatch, error):
+    monkeypatch.setattr(fetch_module, "resolve", lambda host: ["2606:2800:220:1::1", "93.184.216.34"])
+
+    def handler(request):
+        if ":" in request.url.host:
+            raise error("no route")
+        return httpx.Response(200, text="hi")
+
+    assert fetch("https://example.com/", client=client(handler)).body == b"hi"

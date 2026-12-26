@@ -186,3 +186,10 @@ def test_second_runner_exits(env):
         assert mine and env.run() == 0
         assert runner.is_running()
     assert not runner.is_running()
+
+
+def test_pasted_text_is_never_dropped_as_a_duplicate(env):
+    env.store.save_new(make_entry(canonical_url="https://example.com/a"), "short stub")
+    env.queue.add_text(ARTICLE, "https://example.com/a")
+    assert env.run() == 1
+    assert len(env.store.scan().entries) == 2

@@ -30,6 +30,7 @@ class Small(BaseModel):
 class FakeOllama:
     def __init__(self):
         self.replies, self.requests, self.tags = [], [], TAGS
+        self.error = "sign in first"
 
     @property
     def calls(self):
@@ -44,7 +45,7 @@ class FakeOllama:
         self.requests.append(body)
         reply = self.replies.pop(0)
         if isinstance(reply, int):
-            return httpx.Response(reply, json={"error": "sign in first"})
+            return httpx.Response(reply, json={"error": self.error})
         return httpx.Response(200, json={"message": {"content": reply}})
 
     def llm(self):
@@ -138,3 +139,18 @@ def test_every_field_is_required_so_models_do_not_skip_any(fake_ollama):
     fake_ollama.replies = ['{"items": [], "note": null}']
     fake_ollama.llm().chat_json("m", "s", "u", Optional, 8192)
     assert fake_ollama.requests[0]["format"]["required"] == ["items", "note"]
+
+
+def test_text_that_is_too_long_is_reported_not_cut(fake_ollama):
+    from cybernews.llm import PromptTooLong
+
+    fake_ollama.replies = [400]
+    fake_ollama.error = "request (17208 tokens) exceeds the available context size (4096 tokens), try increasing it"
+    with pytest.raises(PromptTooLong):
+        call_small_schema(fake_ollama)
+    assert fake_ollama.requests[0]["truncate"] is False
+
+
+def test_local_ollama_is_not_sent_through_a_proxy(monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example.com:8080")
+    assert OllamaLLM()._http.trust_env is False

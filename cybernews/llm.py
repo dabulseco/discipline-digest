@@ -22,6 +22,10 @@ class BadModelOutput(Exception):
     """A model failed, or did not return the requested form."""
 
 
+class PromptTooLong(BadModelOutput):
+    """The text does not fit in what the model can read at once."""
+
+
 class ModelInfo(BaseModel):
     name: str
     is_cloud: bool
@@ -50,9 +54,10 @@ def text_models(models: list[ModelInfo], show_all: bool = False) -> list[ModelIn
 
 class OllamaLLM:
     def __init__(self, host: str = DEFAULT_HOST, transport: httpx.BaseTransport | None = None):
+        # Ollama is on this computer, so any network proxy is skipped.
         # Long documents on a slow machine can take many minutes per reply.
         timeout = httpx.Timeout(1800, connect=5)
-        self._http = httpx.Client(base_url=host, timeout=timeout, transport=transport)
+        self._http = httpx.Client(base_url=host, timeout=timeout, transport=transport, trust_env=False)
 
     def list_models(self) -> list[ModelInfo]:
         tags = self._request("GET", "/api/tags").get("models", [])
@@ -77,6 +82,8 @@ class OllamaLLM:
                     "model": model,
                     "messages": messages,
                     "stream": False,
+                    # Report text that is too long instead of silently dropping some of it.
+                    "truncate": False,
                     "think": False,
                     # Some cloud models ignore this, so the schema is in the prompt too.
                     "format": form,
@@ -126,7 +133,9 @@ class OllamaLLM:
         except ValueError:
             data = {}
         if response.is_error:
-            raise BadModelOutput(f"Ollama reported an error: {data.get('error') or response.status_code}")
+            error = str(data.get("error") or response.status_code)
+            too_long = "exceed" in error and "context" in error
+            raise (PromptTooLong if too_long else BadModelOutput)(f"Ollama reported an error: {error}")
         return data
 
 

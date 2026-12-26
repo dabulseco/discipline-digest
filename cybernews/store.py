@@ -86,7 +86,7 @@ class Store:
             (path / sub).mkdir()
         store = cls(path, name)
         for topic, description in STARTER_TOPICS.items():
-            store.save_topic(Topic(id=new_id(), name=topic, description=description, updated_at=_now()))
+            store.save_topic(Topic(id=_starter_id(topic), name=topic, description=description, updated_at=_now()))
         # Written last, so a folder only counts as a collection once it is complete.
         details = {"format_version": FORMAT_VERSION, "id": new_id(), "name": name}
         store._write(path / "collection.json", json.dumps(details, indent=2))
@@ -228,6 +228,11 @@ def _read_entry(path: Path) -> Entry | None:
         return Entry.model_validate_json(path.read_text(encoding="utf-8"))
     except (OSError, ValidationError, UnicodeDecodeError):
         return None
+
+
+def _starter_id(name: str) -> str:
+    """The same on every machine, in case two people set up one folder before it has synced."""
+    return "starter-" + name.lower().replace(" ", "-")
 
 
 def _stat(path: Path) -> os.stat_result | None:

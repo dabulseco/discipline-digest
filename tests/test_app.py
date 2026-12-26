@@ -211,3 +211,37 @@ def test_current_job_is_listed_first(ready):
     queue.set_state(first.id, "reading")
     shown = words(open_page("app_pages/add.py"))
     assert shown.index(ui.plain(first.label)) < shown.index(ui.plain(second.label))
+
+
+def test_interrupted_job_can_be_resumed_from_the_page(ready, app_env):
+    queue = ui.get_queue()
+    queue.set_state(queue.add_link("https://example.com/a").id, "summarizing")
+    at = open_page("app_pages/add.py")
+    assert "interrupted" in words(at).lower()
+    button(at, "Process now").click().run()
+    assert app_env.started
+
+
+def test_malformed_address_does_not_block_the_others(ready):
+    at = open_page("app_pages/add.py")
+    field(at.text_area, "Links").input("https://evil[.]com/x\nhttps://example.com/a").run()
+    assert not at.exception
+    assert "not valid" in words(at)
+    button(at, "Add 1 link").click().run()
+    assert [j.url for j in ui.get_queue().all()] == ["https://example.com/a"]
+
+
+def test_pasted_text_needs_a_real_link_or_none(ready):
+    at = open_page("app_pages/add.py")
+    field(at.text_input, "Where it came from").input("Campus newsletter")
+    field(at.text_area, "Text of the article").input("A story.")
+    button(at, "Add text").click().run()
+    assert not at.exception and "link" in words(at) and ui.get_queue().all() == []
+    assert field(at.text_area, "Text of the article").value == "A story."
+
+
+def test_small_context_model_is_pointed_out(app_env):
+    app_env.models[0].context_length = 8192
+    save_settings(Settings(draft_models=["m1", "m2"], primary_model="m2"))
+    shown = words(open_page("app_pages/settings.py"))
+    assert "m1" in shown and "long sources" in shown

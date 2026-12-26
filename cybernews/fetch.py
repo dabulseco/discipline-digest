@@ -12,6 +12,7 @@ import httpx
 USER_AGENT = "Mozilla/5.0 (compatible; NewsReader/1.0)"
 MAX_BYTES = 50 * 1024 * 1024
 MAX_SECONDS = 30
+CONNECT_SECONDS = 5
 MAX_REDIRECTS = 5
 BLOCKED = {401, 403, 429, 451}
 
@@ -38,7 +39,7 @@ def resolve(host: str) -> list[str]:
 
 def fetch(url: str, client: httpx.Client | None = None) -> Fetched:
     if client is None:
-        with httpx.Client(timeout=MAX_SECONDS) as client:
+        with httpx.Client(timeout=httpx.Timeout(MAX_SECONDS, connect=CONNECT_SECONDS)) as client:
             return _fetch(url, client)
     return _fetch(url, client)
 
@@ -76,7 +77,7 @@ def _get(url: str, client: httpx.Client, deadline: float) -> Fetched | str:
                     if time.monotonic() > deadline:
                         raise FetchError("timeout", "The site took too long to respond.")
                 return Fetched(url, response.headers.get("content-type", ""), bytes(body))
-        except httpx.ConnectError as e:
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
             error = e
         except httpx.TimeoutException as e:
             raise FetchError("timeout", "The site took too long to respond.") from e

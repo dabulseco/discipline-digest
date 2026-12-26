@@ -80,6 +80,7 @@ class FakeLLM:
         self.running = True
         self.calls: list[tuple[str, str, str]] = []
         self.final = make_extraction()
+        self.max_chars: int | None = None
 
     def list_models(self):
         from cybernews.llm import OllamaUnavailable
@@ -90,9 +91,11 @@ class FakeLLM:
 
     def chat_json(self, model, system, user, schema, num_ctx):
         from cybernews import prompts
-        from cybernews.llm import BadModelOutput
+        from cybernews.llm import BadModelOutput, PromptTooLong
 
         self.list_models()
+        if self.max_chars and len(user) > self.max_chars:
+            raise PromptTooLong("too long")
         self.calls.append((model, system, user))
         if system.startswith(prompts.MERGE):
             if self.merge_fails:

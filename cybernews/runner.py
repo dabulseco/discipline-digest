@@ -66,7 +66,8 @@ def _process(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settin
         _finish(job, queue)
         return 0
     canonical = canonical_url(job.url) if job.url else None
-    if canonical and any(e.canonical_url == canonical and not e.deleted for e in entries):
+    # Pasted text is always kept: it may be the full version of a page that was only partly read.
+    if canonical and not job.payload_path and any(e.canonical_url == canonical and not e.deleted for e in entries):
         _finish(job, queue, "This link is already in the collection.")
         return 0
 

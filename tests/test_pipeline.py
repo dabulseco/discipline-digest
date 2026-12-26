@@ -1,3 +1,6 @@
+import json
+import re
+
 import pytest
 
 from cybernews import prompts
@@ -125,3 +128,22 @@ def test_states_and_topics(fake_llm, settings):
     assert states == ["summarizing", "merging"]
     assert "Ransomware" in fake_llm.calls[0][1]
     assert fake_llm.calls[-1][1].startswith(prompts.MERGE)
+
+
+def test_dense_text_that_does_not_fit_is_split_further(fake_llm, settings):
+    fake_llm.max_chars = 6000
+    summarize(fake_llm, "ALPHA " + "word " * 4000 + "OMEGA", settings, [], noop)
+    for model in settings.draft_models:
+        seen = fake_llm.text_sent_to(model)
+        assert "ALPHA" in seen and "OMEGA" in seen
+
+
+def test_small_primary_gets_whole_facts_from_every_draft():
+    from cybernews.pipeline import _notes
+
+    facts = [KeyFact(statement=f"Fact {n} " + "x" * 150, passage="y" * 150) for n in range(10)]
+    draft = make_extraction(summary=Summary(overview="Overview.", key_facts=facts, lessons=["Lesson."]))
+    text = _notes([draft] * 3, 6000)
+    blocks = [json.loads(b) for b in re.findall(r"<notes number=\"\d\">\n(.*?)\n</notes>", text, re.DOTALL)]
+    assert len(text) <= 6000 and len(blocks) == 3
+    assert all(b["summary"]["key_facts"] and b["summary"]["lessons"] for b in blocks)

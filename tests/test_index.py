@@ -135,3 +135,19 @@ def test_failed_draft_is_marked(index, store, sample_entry):
     store.save_new(sample_entry.model_copy(update={"drafts": [draft]}), "text")
     index.sync(store)
     assert index.search()[0].has_failed_draft
+
+
+def test_entry_that_was_briefly_unreadable_comes_back(index, store, sample_entry, monkeypatch):
+    store.save_new(sample_entry, "text")
+    original = type(store.path).read_text
+
+    def offline(path, *a, **k):
+        if path.parent.name == "items":
+            raise OSError("offline")
+        return original(path, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(type(store.path), "read_text", offline)
+        assert index.sync(store)[0].kind == "unreadable"
+    assert index.sync(store) == []
+    assert ids(index.search()) == [sample_entry.id]

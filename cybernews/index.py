@@ -79,7 +79,7 @@ class Index:
         topics = store.resolved_topics()
         entries = sorted((e for e in result.entries if not e.deleted), key=lambda e: (e.created_at, e.id))
         originals: dict[str, str] = {}
-        complete = True
+        complete = not any(p.kind == "unreadable" for p in result.problems)  # otherwise try again next time
         with self._db() as db:
             versions = dict(db.execute("SELECT id, version FROM entries"))
             gone = set(versions) - {e.id for e in entries}

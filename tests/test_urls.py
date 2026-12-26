@@ -36,3 +36,8 @@ def test_text_that_mentions_a_link_is_a_search():
 )
 def test_canonical_url(raw, expected):
     assert canonical_url(raw) == expected
+
+
+@pytest.mark.parametrize("bad", ["https://evil[.]com/x", "https://example.com:99999/", "https://example.com:port/a", "https:///a"])
+def test_malformed_addresses_are_marked_invalid(bad):
+    assert parse_lines(bad)[0].kind == "invalid"

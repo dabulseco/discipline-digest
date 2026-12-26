@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from . import prompts
-from .llm import LLM, BadModelOutput, ModelInfo
+from .llm import LLM, BadModelOutput, ModelInfo, PromptTooLong
 from .models import Draft, Extraction, Topic
 from .settings import Settings
 
@@ -17,6 +17,8 @@ MAX_CONTEXT = 32768
 RESERVED_TOKENS = 8000  # instructions and reply
 CHARS_PER_TOKEN = 3
 EXCERPT_MARGIN = 200
+SMALLEST_PART = 1000
+COMFORTABLE_CONTEXT = 16000  # below this, long sources lose detail
 PAGE = re.compile(r"\[page (\d+)\]\n?")
 
 
@@ -76,13 +78,21 @@ def _read_all(llm: LLM, model: ModelInfo, source: str, topics: list[Topic]) -> E
     num_ctx, room = _limits(model)
     parts = split_text(_unwrap(source), room)
     notes = []
-    for number, part in enumerate(parts, 1):
-        label = f"Part {number} of {len(parts)}.\n" if len(parts) > 1 else ""
-        user = f"{label}<source>\n{part}\n</source>"
-        notes.append(llm.chat_json(model.name, prompts.draft_system(topics), user, Extraction, num_ctx))
+    number = 0
+    while number < len(parts):
+        label = f"Part {number + 1} of {len(parts)}.\n" if len(parts) > 1 else ""
+        user = f"{label}<source>\n{parts[number]}\n</source>"
+        try:
+            notes.append(llm.chat_json(model.name, prompts.draft_system(topics), user, Extraction, num_ctx))
+            number += 1
+        except PromptTooLong:  # dense text, such as tables of codes, takes more room than usual
+            if len(parts[number]) <= SMALLEST_PART:
+                raise
+            parts[number : number + 1] = split_text(parts[number], len(parts[number]) // 2 + 1)
+    system = prompts.combine_system(topics)
     while len(notes) > 1:
         notes = [
-            llm.chat_json(model.name, prompts.combine_system(topics), _notes(group, room), Extraction, num_ctx)
+            _shrinking(room, lambda r: llm.chat_json(model.name, system, _notes(group, r), Extraction, num_ctx))
             if len(group) > 1
             else group[0]
             for group in _groups(notes, room)
@@ -92,10 +102,26 @@ def _read_all(llm: LLM, model: ModelInfo, source: str, topics: list[Topic]) -> E
 
 def _merge(llm: LLM, model: ModelInfo, source: str, drafts: list[Draft], topics: list[Topic]) -> Extraction:
     num_ctx, room = _limits(model)
-    notes = _notes([d.output for d in drafts], room * 2 // 3)
-    excerpts = _unwrap(_excerpts(source, drafts, room - len(notes) - 100))
-    user = f"{notes}\n<source>\n{excerpts}\n</source>"
-    return llm.chat_json(model.name, prompts.merge_system(topics), user, Extraction, num_ctx)
+
+    def attempt(room: int) -> Extraction:
+        # The drafts come first; excerpts from the source fill whatever room is left.
+        notes = _notes([d.output for d in drafts], room - 200)
+        excerpts = _unwrap(_excerpts(source, drafts, room - len(notes) - 100))
+        user = f"{notes}\n<source>\n{excerpts}\n</source>"
+        return llm.chat_json(model.name, prompts.merge_system(topics), user, Extraction, num_ctx)
+
+    return _shrinking(room, attempt)
+
+
+def _shrinking(room: int, attempt: Callable[[int], Extraction]) -> Extraction:
+    """Try again with less text for as long as it does not fit."""
+    while True:
+        try:
+            return attempt(room)
+        except PromptTooLong:
+            if room <= SMALLEST_PART:
+                raise
+            room //= 2
 
 
 def _limits(model: ModelInfo) -> tuple[int, int]:
@@ -117,8 +143,24 @@ def _groups(notes: list[Extraction], room: int) -> list[list[Extraction]]:
 def _notes(outputs: list[Extraction], room: int) -> str:
     each = room // len(outputs) - 50
     return "\n".join(
-        f'<notes number="{n}">\n{_unwrap(_as_json(o)[:each])}\n</notes>' for n, o in enumerate(outputs, 1)
+        f'<notes number="{n}">\n{_unwrap(_as_json(_shorten(o, each)))}\n</notes>' for n, o in enumerate(outputs, 1)
     )
+
+
+def _shorten(output: Extraction, room: int) -> Extraction:
+    """Leave out whole items, least important last, until the notes fit."""
+    output = output.model_copy(deep=True)
+    facts, lessons = output.summary.key_facts, output.summary.lessons
+    while len(_as_json(output)) > room:
+        if len(facts) > 1:
+            facts.pop()
+        elif len(lessons) > 1:
+            lessons.pop()
+        elif any(extras := [output.tags, output.skills, output.organizations, output.audience]):
+            max(extras, key=len).pop()
+        else:
+            break
+    return output
 
 
 def _as_json(output: Extraction) -> str:

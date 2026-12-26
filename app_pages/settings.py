@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from cybernews import ui
 from cybernews.llm import CLOUD_LABEL, text_models
+from cybernews.pipeline import COMFORTABLE_CONTEXT
 from cybernews.settings import (
     Settings,
     app_dir,
@@ -97,6 +98,10 @@ else:
         st.warning("No suitable models are installed. Install one from ollama.com, then choose Check again.")
     elif len(models) < 3:
         st.info(f"Only {len(models)} suitable installed. The app works with fewer than three, with less to compare.")
+    chosen = dict.fromkeys([*settings.draft_models, settings.primary_model])
+    small = [n for n in chosen if n in models and (models[n].context_length or 0) < COMFORTABLE_CONTEXT]
+    if small:
+        st.info(f"Can only read a little at a time, so long sources will lose some detail: {ui.plain(', '.join(small))}")
     st.caption(f"Models marked “{CLOUD_LABEL}” run on Ollama’s servers. The others run here.")
     names = list(models)
 

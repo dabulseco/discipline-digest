@@ -3,7 +3,7 @@ import streamlit as st
 from cybernews import runner, ui
 from cybernews.jobs import ACTIVE, Job
 from cybernews.settings import load_settings
-from cybernews.urls import canonical_url, parse_lines
+from cybernews.urls import canonical_url, is_link, parse_lines
 
 STATES = {
     "waiting": ":material/schedule: Waiting",
@@ -36,8 +36,11 @@ def add_links(urls: list[str], clear: str | None = None) -> None:
 
 
 def add_text() -> None:
-    if st.session_state.pasted.strip():
-        queue.add_text(st.session_state.pasted, st.session_state.pasted_url.strip() or None)
+    url = st.session_state.pasted_url.strip()
+    if url and not is_link(url):
+        st.session_state.bad_url = True
+    elif st.session_state.pasted.strip():
+        queue.add_text(st.session_state.pasted, url or None)
         runner.start_in_background()
         st.session_state.pasted = st.session_state.pasted_url = ""
 
@@ -49,6 +52,10 @@ def preview(text: str, key: str, clear: str | None = None) -> None:
     links = list({canonical_url(x.text): x.text for x in lines if x.kind == "link"}.values())
     searches = [x.text for x in lines if x.kind == "search"]
     st.markdown(f"Found {count(len(links), 'link', 'links')} and {count(len(searches), 'search', 'searches')}.")
+    if invalid := [x.text for x in lines if x.kind == "invalid"]:
+        st.warning("These addresses are not valid and will not be added:")
+        for address in invalid:
+            st.text(address)
     index = ui.get_index()
     for url in links:
         st.text(url + ("  (already in the collection)" if index.has_url(canonical_url(url)) else ""))
@@ -78,6 +85,8 @@ with by_text:
     st.text_input("Where it came from (optional link)", key="pasted_url")
     st.text_area("Text of the article", key="pasted", height=200)
     st.button("Add text", type="primary", on_click=add_text)
+    if st.session_state.pop("bad_url", False):
+        st.error("Enter a full link that starts with https://, or leave that box empty.")
 
 
 def retry(id: str) -> None:
@@ -127,7 +136,10 @@ def progress() -> None:
     if not jobs:
         return
     st.header("Progress")
-    if any(j.state == "waiting" for j in jobs) and not runner.is_running():
+    stopped = any(j.state != "done" and j.state != "needs_attention" for j in jobs) and not runner.is_running()
+    if stopped:
+        if any(j.state in ACTIVE for j in jobs):
+            st.info("Processing was interrupted. Choose Process now to pick up where it left off.")
         st.button("Process now", icon=":material/play_arrow:", on_click=runner.start_in_background)
     unfinished = [j for j in reversed(jobs) if j.state != "done"]
     for job in [*unfinished, *[j for j in jobs if j.state == "done"][:10]]:

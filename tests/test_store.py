@@ -134,3 +134,9 @@ def test_merged_topics_resolve_even_in_a_loop(store):
     assert store.resolve_topic(a.id).id == b.id
     store.save_topic(b.model_copy(update={"status": "merged", "merged_into": a.id}))
     assert store.resolve_topic(a.id).id in {a.id, b.id}
+
+
+def test_starter_topics_are_the_same_on_every_machine(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir(), b.mkdir()
+    assert {t.id for t in Store.create(a, "A").topics()} == {t.id for t in Store.create(b, "B").topics()}
