@@ -29,6 +29,14 @@ def make_extraction(**changes) -> Extraction:
     return Extraction(**values)
 
 
+def make_request(entry_ids, **changes):
+    from cybernews.models import BriefRequest, new_id
+
+    id = new_id()
+    values = dict(id=id, series_id=id, title="Attacks on schools", question="attacks on schools", entry_ids=entry_ids)
+    return BriefRequest(**{**values, **changes})
+
+
 def make_entry(id="2026-12-25-a1b2c3d4", **changes) -> Entry:
     values = dict(
         id=id,
@@ -91,6 +99,7 @@ class FakeLLM:
         self.max_chars: int | None = None
         self.same_event: dict[str, str] = {}  # what to answer about an entry with this title
         self.event_check_fails = False
+        self.brief = {"what_happened": [{"text": "A portal went offline.", "sources": [1]}]}
 
     def list_models(self):
         from cybernews.llm import OllamaUnavailable
@@ -107,6 +116,10 @@ class FakeLLM:
         if self.max_chars and len(user) > self.max_chars:
             raise PromptTooLong("too long")
         self.calls.append((model, system, user))
+        if system.startswith(prompts.BRIEF):
+            if model in self.failing or (self.merge_fails and prompts.BRIEF_MERGE in system):
+                raise BadModelOutput(f"{model} failed")
+            return schema.model_validate(self.brief)
         if system.startswith(prompts.SAME_EVENT):
             if self.event_check_fails:
                 raise BadModelOutput("check failed")

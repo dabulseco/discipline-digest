@@ -7,12 +7,14 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from typing import TypeVar
 
 from . import prompts
 from .llm import LLM, BadModelOutput, ModelInfo, PromptTooLong
 from .models import Draft, Entry, Extraction, Topic
 from .settings import Settings
 
+T = TypeVar("T")
 MAX_CONTEXT = 32768
 RESERVED_TOKENS = 8000  # instructions and reply
 CHARS_PER_TOKEN = 3
@@ -23,9 +25,9 @@ PAGE = re.compile(r"\[page (\d+)\]\n?")
 
 
 class NotEnoughDrafts(Exception):
-    def __init__(self, drafts: list[Draft]):
-        errors = "; ".join(d.error for d in drafts if d.error)
-        super().__init__(f"Too few models finished their drafts. {errors}")
+    def __init__(self, drafts: list[Draft], errors: list[str] | None = None):
+        errors = errors or [d.error for d in drafts if d.error]
+        super().__init__(f"Too few models finished their drafts. {'; '.join(errors)}")
         self.drafts = drafts
 
 
@@ -115,7 +117,7 @@ def _merge(llm: LLM, model: ModelInfo, source: str, drafts: list[Draft], topics:
     return shrinking(room, attempt)
 
 
-def shrinking(room: int, attempt: Callable[[int], Extraction]) -> Extraction:
+def shrinking(room: int, attempt: Callable[[int], T]) -> T:
     """Try again with less text for as long as it does not fit."""
     while True:
         try:

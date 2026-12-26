@@ -1,0 +1,341 @@
+"""Briefs that combine many entries, with checks that do not rely on a model."""
+
+import re
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from typing import Literal
+
+from pydantic import Field
+
+from . import prompts
+from .index import Filters, Index, Row
+from .llm import LLM, BadModelOutput, ModelInfo, PromptTooLong
+from .models import SECTIONS, Brief, BriefPoint, BriefRequest, BriefSource, Entry, Tidy
+from .pipeline import SMALLEST_PART, MergeFailed, NotEnoughDrafts, limits, shrinking, unwrap
+from .settings import Settings
+
+MOST_PROPOSED = 30
+TICKED = 10
+# Words that say nothing about the subject of a question.
+COMMON = set(
+    "a about all an and any are as at be been by can did do does for from had has have how in into is it its most of on "
+    "or that the their them these they this those to was were what when where which who why will with".split()
+)
+NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+MARKS = re.compile(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]")
+
+
+class PointForm(Tidy):
+    text: str
+    sources: list[int] = Field(default_factory=list)
+
+
+class BriefForm(Tidy):
+    """The form that every model fills in."""
+
+    what_happened: list[PointForm] = Field(default_factory=list)
+    patterns: list[PointForm] = Field(default_factory=list)
+    changes_over_time: list[PointForm] = Field(default_factory=list)
+    source_disagreements: list[PointForm] = Field(default_factory=list)
+    gaps: list[PointForm] = Field(default_factory=list)
+    learning_standards: list[PointForm] = Field(default_factory=list)
+
+
+# Choosing entries
+
+
+@dataclass(frozen=True)
+class Proposal:
+    row: Row
+    ticked: bool
+    is_new: bool = False
+
+
+def propose(
+    index: Index,
+    settings: Settings,
+    question: str | None,
+    topic_id: str | None,
+    date_from: date | None,
+    date_to: date | None,
+    vector: list[float] | None,
+    previous: Brief | None = None,
+) -> list[Proposal]:
+    """Entries for a brief, best first. With a previous brief, its choices are kept and later matches are marked new."""
+    filters = Filters(topic_ids=[topic_id] if topic_id else [], date_from=date_from, date_to=date_to)
+    if question:
+        rows, ticked = _matches(index, settings, question, vector, filters), TICKED
+    else:
+        rows = index.search(filters=filters, sort="published")
+        ticked = len(rows)
+    if previous is None:
+        return [Proposal(r, n < ticked) for n, r in enumerate(rows)]
+    chosen, seen = set(previous.entry_ids), {*previous.entry_ids, *previous.excluded_ids}
+    listed = {r.id for r in rows}
+    rows += [r for r in index.search() if r.id in chosen and r.id not in listed]
+    return [Proposal(r, r.id in chosen or r.id not in seen, r.id not in seen) for r in rows]
+
+
+def _matches(index: Index, settings: Settings, question: str, vector: list[float] | None, filters: Filters) -> list[Row]:
+    words = " ".join(w for w in re.findall(r"[\w'-]+", question) if w.lower() not in COMMON)
+    rankings = [index.search(words, filters, "relevance", any_word=True)[:MOST_PROPOSED]] if words else []
+    if vector and settings.embedding_model:
+        rankings.append(index.related(vector, settings.embedding_model, filters, MOST_PROPOSED))
+    scores: dict[str, float] = {}
+    rows: dict[str, Row] = {}
+    for ranking in rankings:
+        for rank, row in enumerate(ranking, 1):
+            rows[row.id] = row
+            scores[row.id] = scores.get(row.id, 0) + 1 / (60 + rank)
+    return sorted(rows.values(), key=lambda r: scores[r.id], reverse=True)[:MOST_PROPOSED]
+
+
+# Writing
+
+
+def write(
+    llm: LLM, settings: Settings, request: BriefRequest, entries: list[Entry], on_state: Callable[[str], None]
+) -> Brief:
+    """Entries of one event must already have the same incident_id."""
+    models = {m.name: m for m in llm.list_models()}
+    sources = number_sources(entries)
+    names = [settings.primary_model] if request.primary_only else settings.draft_models
+    subject = f"The brief is about: {unwrap(request.question or request.title)}"
+
+    def draft(name: str) -> tuple[BriefForm | None, bool, str]:
+        try:
+            return *_read_all(llm, models[name], subject, sources), ""
+        except BadModelOutput as e:
+            return None, False, str(e)
+
+    on_state("summarizing")
+    with ThreadPoolExecutor(max_workers=len(names) if settings.run_together else 1) as pool:
+        drafts = list(pool.map(draft, names))
+    good = [form for form, _, _ in drafts if form]
+    if len(good) < min(2, len(names)):
+        raise NotEnoughDrafts([], [error for _, _, error in drafts if error])
+
+    final = good[0]
+    if not request.primary_only:
+        on_state("merging")
+        try:
+            final = _merge(llm, models[settings.primary_model], subject, good, sources)
+        except BadModelOutput as e:
+            raise MergeFailed([], str(e)) from e
+
+    sections = {
+        name: [BriefPoint(text=p.text, cites=p.sources) for p in getattr(final, name) if p.text.strip()]
+        for name in SECTIONS
+    }
+    check_points(sections, sources)
+    return Brief(
+        **request.model_dump(),
+        created_at=datetime.now(timezone.utc),
+        sections=sections,
+        sources=sources,
+        draft_models=names,
+        failed_models=[n for n, (form, _, _) in zip(names, drafts) if form is None],
+        primary_model=settings.primary_model,
+        read_in_groups=any(grouped for _, grouped, _ in drafts),
+    )
+
+
+def number_sources(entries: list[Entry]) -> list[BriefSource]:
+    """Reports of one event are numbered together, in order of date. Standards come last and belong to no event."""
+
+    def day(entry: Entry) -> date:
+        return entry.published_on or entry.created_at.date()
+
+    events: dict[str, list[Entry]] = {}
+    others = []
+    for entry in sorted(entries, key=lambda e: (day(e), e.id)):
+        if entry.kind != "standard" and (entry.incident_id or entry.kind == "news"):
+            events.setdefault(entry.incident_id or entry.id, []).append(entry)
+        else:
+            others.append(entry)
+    others.sort(key=lambda e: e.kind == "standard")
+    ordered = [(n, e) for n, event in enumerate(events.values(), 1) for e in event] + [(None, e) for e in others]
+    return [
+        BriefSource(
+            number=number,
+            entry_id=e.id,
+            event=event,
+            title=e.title,
+            kind=e.kind,
+            publisher=e.publisher,
+            published_on=e.published_on,
+            url=e.url,
+            overview=e.summary.overview,
+            facts=e.summary.key_facts,
+        )
+        for number, (event, e) in enumerate(ordered, 1)
+    ]
+
+
+def _read_all(llm: LLM, model: ModelInfo, subject: str, sources: list[BriefSource]) -> tuple[BriefForm, bool]:
+    """One model's draft, and whether it had to read the entries in groups."""
+    num_ctx, room = limits(model)
+    room -= len(subject) + 1
+    groups = _groups(sources, room)
+    notes = []
+    number = 0
+    while number < len(groups):
+        text = _as_text(groups[number])[:room]
+        try:
+            notes.append(llm.chat_json(model.name, prompts.brief_draft(), f"{subject}\n{text}", BriefForm, num_ctx))
+            number += 1
+        except PromptTooLong:
+            if len(text) <= SMALLEST_PART:
+                raise
+            if len(groups[number]) == 1:
+                room = len(text) // 2
+            else:
+                groups[number : number + 1] = _groups(groups[number], len(text) // 2)
+    grouped = len(notes) > 1
+    while len(notes) > 1:
+        batch, notes = notes[:4], notes[4:]
+
+        def combine(room: int) -> BriefForm:
+            user = f"{subject}\n{_forms(batch, room)}"
+            return llm.chat_json(model.name, prompts.brief_combine(), user, BriefForm, num_ctx)
+
+        notes.append(shrinking(room, combine))
+    return notes[0], grouped
+
+
+def _merge(llm: LLM, model: ModelInfo, subject: str, drafts: list[BriefForm], sources: list[BriefSource]) -> BriefForm:
+    num_ctx, room = limits(model)
+
+    def attempt(room: int) -> BriefForm:
+        notes = _forms(drafts, room * 2 // 3)
+        cited = {n for d in drafts for name in SECTIONS for p in getattr(d, name) for n in p.sources}
+        left = room - len(notes)
+        fitting = []
+        for source in sorted(sources, key=lambda s: s.number not in cited):  # cited ones matter most
+            if (size := len(_as_text([source])) + 1) <= left:
+                fitting.append(source)
+                left -= size
+        user = f"{subject}\n{notes}\n{_as_text(sorted(fitting, key=lambda s: s.number))}"
+        return llm.chat_json(model.name, prompts.brief_merge(), user, BriefForm, num_ctx)
+
+    return shrinking(room - len(subject) - 2, attempt)
+
+
+def _groups(sources: list[BriefSource], room: int) -> list[list[BriefSource]]:
+    """Fill each group up to the limit, keeping the reports of one event together if they fit."""
+    blocks: list[list[BriefSource]] = []
+    for source in sources:
+        if blocks and source.event is not None and blocks[-1][0].event == source.event:
+            blocks[-1].append(source)
+        else:
+            blocks.append([source])
+    groups: list[list[BriefSource]] = [[]]
+    for block in blocks:
+        for part in [block] if len(_as_text(block)) <= room else [[s] for s in block]:
+            if groups[-1] and len(_as_text([*groups[-1], *part])) > room:
+                groups.append([])
+            groups[-1].extend(part)
+    return groups
+
+
+def _as_text(sources: list[BriefSource]) -> str:
+    lines = []
+    event = None
+    for source in sources:
+        if source.event != event:
+            if event is not None:
+                lines.append("</event>")
+            if source.event is not None:
+                lines.append(f'<event number="{source.event}">')
+            event = source.event
+        details = [
+            f"Title: {' '.join(source.title.split())}",
+            f"Kind: {source.kind}",
+            f"Publisher: {source.publisher or 'unknown'}",
+            f"Published: {source.published_on or 'unknown'}",
+            source.overview,
+            *(f"- {f.statement}" for f in source.facts),
+        ]
+        lines += [f'<entry number="{source.number}">', *(unwrap(d) for d in details), "</entry>"]
+    return "\n".join([*lines, "</event>"] if event is not None else lines)
+
+
+def _forms(forms: list[BriefForm], room: int) -> str:
+    each = room // len(forms) - 50
+    texts = []
+    for number, form in enumerate(forms, 1):
+        form = form.model_copy(deep=True)
+        # Drop the last points of the longest section until the notes fit.
+        while len(text := form.model_dump_json()) > each:
+            longest = max((getattr(form, name) for name in SECTIONS), key=len)
+            if len(longest) <= 1:
+                break
+            longest.pop()
+        texts.append(f'<notes number="{number}">\n{unwrap(text)}\n</notes>')
+    return "\n".join(texts)
+
+
+# Checking
+
+
+def check_points(sections: dict[str, list[BriefPoint]], sources: list[BriefSource]) -> None:
+    """Tidy the citations and note every problem that can be found without a model."""
+    known = {s.number: s for s in sources}
+    moved = []
+    for name, points in sections.items():
+        for point in points:
+            marks = [int(n) for group in MARKS.findall(point.text) for n in group.split(",")]
+            text = re.sub(r"(?:\s*,)+(?=\s*[.,;]|\s*$)", "", MARKS.sub("", point.text)) if marks else point.text
+            point.text = " ".join(text.split())
+            cites = sorted({*point.cites, *marks})
+            point.cites = [n for n in cites if n in known]
+            unknown = [n for n in cites if n not in known]
+            point.problems = _problems(name, point, unknown, known)
+        if name not in ("gaps", "learning_standards"):
+            moved += [p for p in points if p.cites and all(known[n].kind == "standard" for n in p.cites)]
+            sections[name] = [p for p in points if not any(p is m for m in moved)]
+    if moved:
+        sections["learning_standards"] = [*sections.get("learning_standards", []), *moved]
+
+
+def _problems(section: str, point: BriefPoint, unknown: list[int], known: dict[int, BriefSource]) -> list[str]:
+    problems = []
+    if unknown:
+        problems.append(f"Cites a source that was not selected: {', '.join(map(str, unknown))}")
+    if not point.cites:
+        # A gap describes what is missing, so there may be nothing to cite.
+        return problems if unknown or section == "gaps" else ["No source cited"]
+    given = {_digits(n) for c in point.cites for n in NUMBER.findall(_everything(known[c]))}
+    missing = [n.rstrip(",") for n in NUMBER.findall(point.text) if _digits(n) not in given]
+    if missing:
+        problems.append(f"Number not found in the cited sources: {'; '.join(dict.fromkeys(missing))}")
+    return problems
+
+
+def _everything(source: BriefSource) -> str:
+    facts = [text for f in source.facts for text in (f.statement, f.passage)]
+    return "\n".join([source.title, str(source.published_on or ""), source.overview, *facts])
+
+
+def _digits(number: str) -> str:
+    return number.replace(",", "").lstrip("0") or "0"
+
+
+def changed_sources(brief: Brief, entries: dict[str, Entry]) -> dict[int, Literal["changed", "deleted"]]:
+    """Sources whose entry no longer says what the brief relied on. Filing an entry differently does not count."""
+    changed = {}
+    for source in brief.sources:
+        entry = entries.get(source.entry_id)
+        if entry is None or entry.deleted:
+            changed[source.number] = "deleted"
+        elif _relied_on(entry.title, entry.url, entry.summary.overview, entry.summary.key_facts) != _relied_on(
+            source.title, source.url, source.overview, source.facts
+        ):
+            changed[source.number] = "changed"
+    return changed
+
+
+def _relied_on(title, url, overview, facts) -> tuple:
+    return title, url, overview, [(f.statement, f.passage) for f in facts]

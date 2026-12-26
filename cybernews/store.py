@@ -11,10 +11,10 @@ from typing import Literal, TypeVar
 
 from pydantic import ValidationError
 
-from .models import FORMAT_VERSION, Entry, Incident, Topic, new_id
+from .models import FORMAT_VERSION, Brief, Entry, Incident, Topic, new_id
 
 FolderState = Literal["missing", "not_writable", "empty", "collection", "other_files"]
-Shared = TypeVar("Shared", Topic, Incident)
+Shared = TypeVar("Shared", Topic, Incident, Brief)
 SUBFOLDERS = ("items", "sources", "topics", "incidents", "briefs")
 SYSTEM_FILES = {".ds_store", "desktop.ini", "thumbs.db", "icon\r", ".localized"}
 STARTER_TOPICS = {
@@ -168,7 +168,7 @@ class Store:
     # Topics
 
     def topics(self) -> list[Topic]:
-        return self._read_all("topics", Topic)
+        return sorted(self._read_all("topics", Topic), key=lambda t: t.name.lower())
 
     def save_topic(self, topic: Topic) -> None:
         self._write(self.path / "topics" / f"{topic.id}.json", topic.model_dump_json(indent=2))
@@ -240,6 +240,20 @@ class Store:
     def resolved_incidents(self) -> dict[str, Incident]:
         return _resolved(self.incidents())
 
+    # Briefs. Each version is a file of its own that never changes.
+
+    def briefs(self) -> list[Brief]:
+        return sorted(self._read_all("briefs", Brief), key=lambda b: b.created_at, reverse=True)
+
+    def brief(self, id: str) -> Brief:
+        for brief in self.briefs():
+            if brief.id == id:
+                return brief
+        raise KeyError(id)
+
+    def save_brief(self, brief: Brief) -> None:
+        self._write(self.path / "briefs" / f"{brief.id}.json", brief.model_dump_json(indent=2))
+
     def fingerprint(self) -> str:
         """Changes whenever an entry, topic or incident file does."""
         self._require_folder()
@@ -254,7 +268,7 @@ class Store:
     # Files
 
     def _read_all(self, folder: str, shape: type[Shared]) -> list[Shared]:
-        """The newest copy of each record, by name. Files that are still syncing are left out."""
+        """The newest copy of each record. Files that are still syncing are left out."""
         self._require_folder()
         best: dict[str, Shared] = {}
         for path in (self.path / folder).glob("*.json"):
@@ -264,7 +278,7 @@ class Store:
                 continue
             if record.id not in best or _newest(record) > _newest(best[record.id]):
                 best[record.id] = record
-        return sorted(best.values(), key=lambda r: r.name.lower())
+        return list(best.values())
 
     def _write_entry(self, entry: Entry) -> None:
         self._write(self.path / "items" / f"{entry.id}.json", entry.model_dump_json(indent=2))
@@ -315,8 +329,8 @@ def _stat(path: Path) -> os.stat_result | None:
         return None
 
 
-def _newest(record: Entry | Topic | Incident) -> tuple[int, datetime]:
-    return record.revision, record.updated_at
+def _newest(record: Entry | Topic | Incident | Brief) -> tuple[int, datetime]:
+    return (1, record.created_at) if isinstance(record, Brief) else (record.revision, record.updated_at)
 
 
 def _now() -> datetime:

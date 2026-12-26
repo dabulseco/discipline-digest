@@ -71,3 +71,43 @@ def merge_system(topics: list[Topic]) -> str:
         "- summary.disagreements: points on which the assistants' notes differ in substance, such as numbers, "
         "dates or who was responsible. Say what each version was. Ignore differences in wording. Empty if none."
     )
+
+
+BRIEF = "You write briefs for teachers and writers from a cybersecurity knowledge base."
+BRIEF_FIELDS = """How to fill in the form. Each section is a list of points. Each point is one or two plain sentences \
+that make sense on their own, with the numbers of the entries it relies on in "sources".
+- Use only the numbered entries. Do not add outside knowledge or guesses.
+- Every point needs at least one entry number, except in gaps. Give entry numbers, not event numbers, \
+and do not write them in the text.
+- Copy figures, names and dates exactly as the entries give them. Do not calculate new figures.
+- Entries inside one <event> report the same event. Count it once, however many entries it has.
+- Entries of kind "standard" are learning standards, not events. Use them only in learning_standards.
+- Stay on the subject of the brief. Leave out entries that have nothing to do with it.
+- what_happened: the events that matter most to the subject, one point for each event, in order of date.
+- patterns: what several events have in common, such as causes, methods or effects. \
+Only if at least two different events show it; cite entries from each.
+- changes_over_time: what differs between earlier and later events. Only if the dates support it.
+- source_disagreements: facts on which entries contradict each other. Say what each one says.
+- gaps: what someone writing about this subject would still need, and the entries do not tell.
+- learning_standards: which standards or skills relate to the subject, and how.
+- Leave a section empty rather than fill it with something weak."""
+BRIEF_MERGE = "You are the editor. Several assistants read the same entries separately. Combine their notes into one brief."
+
+
+def brief_draft() -> str:
+    return f"{BRIEF}\n{SAFETY}\n\n{BRIEF_FIELDS}"
+
+
+def brief_combine() -> str:
+    return (
+        f"{BRIEF} You get notes on separate groups of entries. Combine them into one set of notes.\n{SAFETY}\n\n"
+        f"{BRIEF_FIELDS}\n- Keep every entry number exactly as given. Look for patterns across the groups."
+    )
+
+
+def brief_merge() -> str:
+    return (
+        f"{BRIEF} {BRIEF_MERGE}\n{SAFETY}\n\n{BRIEF_FIELDS}\n"
+        "- Check each point against the entries you are given. Correct or leave out anything they contradict.\n"
+        "- Merge points that say the same thing, and keep all of their entry numbers."
+    )

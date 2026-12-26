@@ -1,0 +1,247 @@
+from datetime import date
+
+import pytest
+
+from cybernews import prompts
+from cybernews.briefs import changed_sources, check_points, propose, write
+from cybernews.edits import apply_edits
+from cybernews.index import Index
+from cybernews.models import BriefPoint, BriefSource, KeyFact, Summary
+from cybernews.pipeline import MergeFailed, NotEnoughDrafts
+from tests.conftest import make_entry, make_request
+
+
+def entry(letter, **changes):
+    changes.setdefault("title", f"Title {letter}")
+    return make_entry(f"2026-12-25-{letter * 8}", canonical_url=letter, **changes)
+
+
+# Choosing entries
+
+
+@pytest.fixture
+def index(store, tmp_path):
+    index = Index(tmp_path / "index.sqlite")
+
+    def fill(*entries):
+        for e in entries:
+            store.save_new(e, "text")
+        index.sync(store)
+        return index
+
+    index.fill = fill
+    return index
+
+
+def choose(index, settings, **options):
+    values = dict(question=None, topic_id=None, date_from=None, date_to=None, vector=None) | options
+    return propose(index, settings, **values)
+
+
+def shown(proposals):
+    return {p.row.title[-1]: (p.ticked, p.is_new) for p in proposals}
+
+
+def test_topic_brief_starts_with_every_entry_in_it(index, settings):
+    ransomware = {"topic_ids": ["starter-ransomware"]}
+    index.fill(entry("a", **ransomware), entry("b", **ransomware, published_on=date(2025, 1, 1)), entry("c"))
+    assert shown(choose(index, settings, topic_id="starter-ransomware")) == {"a": (True, False), "b": (True, False)}
+    recent = choose(index, settings, topic_id="starter-ransomware", date_from=date(2026, 1, 1))
+    assert shown(recent) == {"a": (True, False)}
+
+
+def test_question_combines_words_and_meaning(index, settings):
+    index.fill(entry("a", tags=["hospital"]), entry("b", tags=["clinic"]), entry("c"))
+    settings = settings.model_copy(update={"embedding_model": "e1"})
+    question = "How are hospitals attacked?"
+    assert set(shown(choose(index, settings, question=question))) == {"a"}
+    vectors = {id: (text, [1.0, 0.0] if "bbbb" in id else [0.0, 1.0]) for id, text in index.missing_vectors("e1")}
+    index.save_vectors("e1", vectors)
+    found = choose(index, settings, question=question, vector=[1.0, 0.0])
+    assert set(shown(found)) == {"a", "b", "c"} and found[-1].row.title == "Title c"
+
+
+def test_question_offers_thirty_and_ticks_ten(index, settings):
+    index.fill(*[make_entry(f"2026-12-25-{n:08}", canonical_url=str(n)) for n in range(35)])
+    found = choose(index, settings, question="portal")
+    assert len(found) == 30 and [p.ticked for p in found] == [True] * 10 + [False] * 20
+
+
+def test_refresh_remembers_what_was_chosen(index, store, settings, fake_llm):
+    ransomware = {"topic_ids": ["starter-ransomware"]}
+    a, b, c, gone = entry("a"), entry("b", **ransomware), entry("c", **ransomware), entry("d", **ransomware)
+    index.fill(a, b, c, gone)
+    store.set_deleted(gone.id, True)
+    request = make_request([a.id, gone.id], excluded_ids=[b.id], topic_id="starter-ransomware", question=None)
+    brief = write(fake_llm, settings, request, [a, gone], lambda s: None)
+    index.sync(store)
+    found = choose(index, settings, topic_id="starter-ransomware", previous=brief)
+    # "a" has left the topic since, but was chosen; "d" was deleted.
+    assert shown(found) == {"a": (True, False), "b": (False, False), "c": (True, True)}
+
+
+# Writing
+
+
+@pytest.fixture
+def brief(fake_llm, settings):
+    def brief(*entries, **options):
+        request = make_request([e.id for e in entries], **options)
+        return write(fake_llm, settings, request, list(entries), lambda s: None)
+
+    return brief
+
+
+def test_reports_of_one_event_are_given_together(brief, fake_llm):
+    a = entry("a", incident_id="i1", published_on=date(2026, 12, 3))
+    b = entry("b", published_on=date(2026, 12, 2))
+    c = entry("c", incident_id="i1", published_on=date(2026, 12, 1))
+    d, e = entry("d", kind="standard"), entry("e", kind="report")
+    result = brief(d, a, e, b, c)
+    assert [(s.title[-1], s.event) for s in result.sources] == [("c", 1), ("a", 1), ("b", 2), ("e", None), ("d", None)]
+    assert [s.number for s in result.sources] == [1, 2, 3, 4, 5]
+    text = fake_llm.text_sent_to("m2")
+    first_event = text[text.index('<event number="1">') : text.index("</event>")]
+    assert "Title c" in first_event and "Title a" in first_event and "Title b" not in first_event
+
+
+def test_three_drafts_are_merged(brief, fake_llm):
+    result = brief(entry("a"))
+    assert [m for m, _, _ in fake_llm.calls] == ["m1", "m2", "m3", "m1"]
+    assert result.sections["what_happened"] == [BriefPoint(text="A portal went offline.", cites=[1], problems=[])]
+    assert (result.draft_models, result.failed_models, result.read_in_groups) == (["m1", "m2", "m3"], [], False)
+
+
+def test_primary_only_is_one_reading(brief, fake_llm):
+    result = brief(entry("a"), primary_only=True)
+    assert [m for m, _, _ in fake_llm.calls] == ["m1"] and result.draft_models == ["m1"]
+
+
+def test_one_failed_draft_is_named(brief, fake_llm):
+    fake_llm.fail("m2")
+    assert brief(entry("a")).failed_models == ["m2"]
+
+
+def test_too_few_drafts_or_a_failed_merge_stops(brief, fake_llm):
+    fake_llm.merge_fails = True
+    with pytest.raises(MergeFailed):
+        brief(entry("a"))
+    fake_llm.fail("m2", "m3")
+    with pytest.raises(NotEnoughDrafts):
+        brief(entry("a"))
+
+
+@pytest.mark.parametrize("small", ["context", "refusal"])
+def test_large_selection_is_read_in_groups(brief, fake_llm, small):
+    long = Summary(overview="Long. " * 100, key_facts=[KeyFact(statement="Fact. " * 60, passage="p")] * 6)
+    entries = [entry(c, summary=long, organizations=["é" * 10]) for c in "abcdef0123"]
+    if small == "context":
+        for m in fake_llm.models:
+            m.context_length = 4096
+    else:
+        fake_llm.max_chars = 9000
+    result = brief(*entries)
+    assert result.read_in_groups
+    for model in ("m1", "m2", "m3"):
+        sent = fake_llm.text_sent_to(model)
+        for s in result.sources:
+            assert f'<entry number="{s.number}">\nTitle: {s.title}' in sent
+
+
+def test_one_huge_event_is_still_read(brief, fake_llm):
+    fake_llm.max_chars = 6000
+    long = Summary(overview="Long. " * 300, key_facts=[])
+    result = brief(*[entry(c, summary=long, incident_id="i1") for c in "abcdef"])
+    sent = fake_llm.text_sent_to("m2")
+    assert all(f'<entry number="{n}">' in sent for n in range(1, 7)) and {s.event for s in result.sources} == {1}
+
+
+def test_brief_keeps_its_own_copy_of_the_facts(brief, store):
+    a = entry("a")
+    store.save_new(a, "text")
+    result = brief(a)
+    store.save_brief(result)
+    store.update(apply_edits(a, {"summary.key_facts": []}))
+    assert store.brief(result.id).sources[0].facts == a.summary.key_facts
+
+
+# Checks
+
+
+def source(number, statement, kind="news"):
+    return BriefSource(
+        number=number, entry_id=str(number), event=number, title="T", kind=kind, publisher=None,
+        published_on=date(2026, 12, 5), url=None, overview="O", facts=[KeyFact(statement=statement, passage="")],
+    )  # fmt: skip
+
+
+SOURCES = [
+    source(1, "It reached 1,200 students and cost $4.5 million."),
+    source(2, "Schools were hit."),
+    source(3, "Grade 6 covers passwords.", kind="standard"),
+]
+
+
+def problems(text, cites, section="what_happened"):
+    sections = {section: [BriefPoint(text=text, cites=cites, problems=[])]}
+    check_points(sections, SOURCES)
+    return sections[section][0].problems
+
+
+def test_brief_checks():
+    assert problems("It affected 1200 students.", [1]) == []
+    assert problems("It cost $4.5 million, on December 5, 2026.", [1]) == []
+    assert problems("It affected 1,300 students.", [1]) == ["Number not found in the cited sources: 1,300"]
+    assert problems("It affected 1,200 students.", [2]) == ["Number not found in the cited sources: 1,200"]
+    assert problems("Schools were hit.", []) == ["No source cited"]
+    assert problems("Schools were hit.", [1, 9]) == ["Cites a source that was not selected: 9"]
+    assert problems("Nothing covers small colleges.", [], "gaps") == []
+
+
+def test_citation_marks_in_the_text_become_citations():
+    sections = {"patterns": [BriefPoint(text="Schools were hit [2], [1, 2].", cites=[], problems=[])]}
+    check_points(sections, SOURCES)
+    assert sections["patterns"] == [BriefPoint(text="Schools were hit.", cites=[1, 2], problems=[])]
+
+
+def test_standards_are_never_presented_as_events():
+    sections = {
+        "what_happened": [
+            BriefPoint(text="Grade 6 covers passwords.", cites=[3], problems=[]),
+            BriefPoint(text="Schools were hit.", cites=[2, 3], problems=[]),
+        ]
+    }
+    check_points(sections, SOURCES)
+    assert [p.cites for p in sections["what_happened"]] == [[2, 3]]
+    assert [p.cites for p in sections["learning_standards"]] == [[3]]
+
+
+# Afterwards
+
+
+def test_only_changes_to_what_was_relied_on_count(brief):
+    a = entry("a")
+    result = brief(a)
+
+    def after(e):
+        return changed_sources(result, {e.id: e})
+
+    moved = a.model_copy(update={"topic_ids": ["x"], "incident_id": "i", "user_notes": "n", "revision": 9})
+    assert after(a) == after(moved) == {}
+    fact = a.summary.key_facts[0]
+    for changes in (
+        {"title": "New"},
+        {"summary.key_facts": [fact.model_copy(update={"statement": "New"})]},
+        {"summary.key_facts": [fact.model_copy(update={"passage": "New"})]},
+    ):
+        assert after(apply_edits(a, changes)) == {1: "changed"}
+    assert after(a.model_copy(update={"url": "https://example.com/other"})) == {1: "changed"}
+    assert after(a.model_copy(update={"deleted": True})) == changed_sources(result, {}) == {1: "deleted"}
+
+
+def test_newest_brief_comes_first(brief, store):
+    first, second = brief(entry("a")), brief(entry("a"))
+    for b in (second, first):
+        store.save_brief(b)
+    (store.path / "briefs" / "half.json").write_text("{")
+    assert [b.id for b in store.briefs()] == [second.id, first.id]

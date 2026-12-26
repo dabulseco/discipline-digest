@@ -138,6 +138,55 @@ class Incident(BaseModel):
     updated_at: Moment
 
 
+SECTIONS = ("what_happened", "patterns", "changes_over_time", "source_disagreements", "gaps", "learning_standards")
+
+
+class BriefPoint(BaseModel):
+    text: str
+    cites: list[int] = Field(default_factory=list)
+    problems: list[str] = Field(default_factory=list)  # found by code, not by a model
+
+
+class BriefSource(BaseModel):
+    """A copy of what the brief relied on, which stays the same if the entry changes."""
+
+    number: int
+    entry_id: str
+    event: int | None  # reports of one event share a number
+    title: str
+    kind: Kind
+    publisher: str | None
+    published_on: date | None
+    url: str | None
+    overview: str
+    facts: list[KeyFact]
+
+
+class BriefRequest(BaseModel):
+    id: str
+    series_id: str  # the same for every version of one brief
+    version: int = 1
+    title: str
+    question: str | None = None
+    topic_id: str | None = None
+    date_from: date | None = None
+    date_to: date | None = None
+    entry_ids: list[str]
+    excluded_ids: list[str] = Field(default_factory=list)  # offered, but not wanted
+    primary_only: bool = False
+
+
+class Brief(BriefRequest):
+    format_version: int = FORMAT_VERSION
+    created_at: Moment
+    sections: dict[str, list[BriefPoint]]
+    sources: list[BriefSource]
+    draft_models: list[str]
+    failed_models: list[str]
+    primary_model: str
+    read_in_groups: bool
+
+
 class Topic(BaseModel):
     id: str
     name: str

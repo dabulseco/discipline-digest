@@ -138,6 +138,7 @@ class Index:
         text: str = "",
         filters: Filters = Filters(),
         sort: Literal["added", "published", "relevance"] = "added",
+        any_word: bool = False,
     ) -> list[Row]:
         # Quoting each word keeps punctuation from being read as search commands.
         words = [f'"{w}"*' for w in re.findall(r"[^\s\"]+", text) if any(c.isalnum() for c in w)]
@@ -146,7 +147,7 @@ class Index:
                 found = db.execute(
                     """SELECT data FROM words JOIN entries USING (id) WHERE words MATCH ?
                        ORDER BY bm25(words, 0, 10, 4, 1), position DESC""",
-                    (" ".join(words),),
+                    ((" OR " if any_word else " ").join(words),),
                 )
             else:
                 found = db.execute("SELECT data FROM entries ORDER BY position DESC")
