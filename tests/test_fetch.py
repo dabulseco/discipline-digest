@@ -1,0 +1,116 @@
+import httpx
+import pytest
+
+from cybernews import fetch as fetch_module
+from cybernews.fetch import USER_AGENT, FetchError, fetch
+
+
+@pytest.fixture(autouse=True)
+def fake_dns(monkeypatch):
+    real = fetch_module.resolve
+    monkeypatch.setattr(
+        fetch_module, "resolve", lambda host: ["93.184.216.34"] if host.endswith("example.com") else real(host)
+    )
+
+
+def client(handler):
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def status_client(code):
+    return client(lambda r: httpx.Response(code, text="no"))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1/",
+        "http://192.168.1.1/",
+        "http://[::1]/",
+        "http://169.254.169.254/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://0.0.0.0/",
+        "file:///etc/hosts",
+    ],
+)
+def test_unsafe_addresses_are_refused(url):
+    with pytest.raises(FetchError) as e:
+        fetch(url)
+    assert e.value.reason in {"unsafe_address", "unsupported"}
+
+
+def test_redirect_to_private_address_is_refused():
+    c = client(lambda r: httpx.Response(302, headers={"location": "http://10.0.0.1/"}))
+    with pytest.raises(FetchError, match="private"):
+        fetch("https://example.com/", client=c)
+
+
+def test_name_that_resolves_to_a_private_address_is_refused(monkeypatch):
+    monkeypatch.setattr(fetch_module, "resolve", lambda host: ["93.184.216.34", "10.0.0.5"])
+    with pytest.raises(FetchError, match="private"):
+        fetch("https://example.com/", client=status_client(200))
+
+
+def test_connects_to_the_checked_address_under_the_original_name():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, headers={"content-type": "text/html"}, text="hi")
+
+    result = fetch("https://news.example.com/a?b=1", client=client(handler))
+    [request] = seen
+    assert request.url.host == "93.184.216.34"
+    assert request.headers["host"] == "news.example.com"
+    assert request.extensions["sni_hostname"] == "news.example.com"
+    assert request.headers["user-agent"] == USER_AGENT
+    assert (result.url, result.content_type, result.body) == ("https://news.example.com/a?b=1", "text/html", b"hi")
+
+
+def test_relative_redirect_is_followed():
+    def handler(request):
+        if request.url.path == "/old":
+            return httpx.Response(301, headers={"location": "/new"})
+        return httpx.Response(200, text="moved")
+
+    assert fetch("https://example.com/old", client=client(handler)).url == "https://example.com/new"
+
+
+def test_endless_redirects_stop():
+    with pytest.raises(FetchError):
+        fetch("https://example.com/", client=client(lambda r: httpx.Response(302, headers={"location": "/"})))
+
+
+@pytest.mark.parametrize(
+    "code,reason", [(401, "blocked"), (403, "blocked"), (429, "blocked"), (451, "blocked"), (404, "not_found"), (500, "network")]
+)
+def test_error_statuses(code, reason):
+    with pytest.raises(FetchError) as e:
+        fetch("https://example.com/", client=status_client(code))
+    assert e.value.reason == reason
+
+
+def test_large_file_is_refused(monkeypatch):
+    monkeypatch.setattr(fetch_module, "MAX_BYTES", 10)
+    with pytest.raises(FetchError) as e:
+        fetch("https://example.com/", client=client(lambda r: httpx.Response(200, content=b"x" * 11)))
+    assert e.value.reason == "too_large"
+
+
+def test_timeout_is_explained():
+    def slow(request):
+        raise httpx.ReadTimeout("slow")
+
+    with pytest.raises(FetchError) as e:
+        fetch("https://example.com/", client=client(slow))
+    assert e.value.reason == "timeout"
+
+
+def test_unknown_site_is_explained(monkeypatch):
+    def unknown(host):
+        raise OSError("no such host")
+
+    monkeypatch.setattr(fetch_module, "resolve", unknown)
+    with pytest.raises(FetchError) as e:
+        fetch("https://example.com/")
+    assert e.value.reason == "network"
