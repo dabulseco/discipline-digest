@@ -126,3 +126,14 @@ def test_next_address_is_tried_if_the_first_does_not_answer(monkeypatch, error):
         return httpx.Response(200, text="hi")
 
     assert fetch("https://example.com/", client=client(handler)).body == b"hi"
+
+
+def test_slow_download_that_keeps_moving_is_allowed(monkeypatch):
+    clock = iter(range(0, 1000, 10))
+    monkeypatch.setattr(fetch_module.time, "monotonic", lambda: next(clock))
+
+    def chunks():
+        for _ in range(8):
+            yield b"x"
+
+    assert len(fetch("https://example.com/", client=client(lambda r: httpx.Response(200, content=chunks()))).body) == 8

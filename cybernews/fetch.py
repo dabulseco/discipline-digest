@@ -11,7 +11,8 @@ import httpx
 
 USER_AGENT = "Mozilla/5.0 (compatible; NewsReader/1.0)"
 MAX_BYTES = 50 * 1024 * 1024
-MAX_SECONDS = 30
+MAX_SECONDS = 120
+QUIET_SECONDS = 30  # longest wait with nothing arriving
 CONNECT_SECONDS = 5
 MAX_REDIRECTS = 5
 BLOCKED = {401, 403, 429, 451}
@@ -39,7 +40,7 @@ def resolve(host: str) -> list[str]:
 
 def fetch(url: str, client: httpx.Client | None = None) -> Fetched:
     if client is None:
-        with httpx.Client(timeout=httpx.Timeout(MAX_SECONDS, connect=CONNECT_SECONDS)) as client:
+        with httpx.Client(timeout=httpx.Timeout(QUIET_SECONDS, connect=CONNECT_SECONDS)) as client:
             return _fetch(url, client)
     return _fetch(url, client)
 
