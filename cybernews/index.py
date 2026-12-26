@@ -14,7 +14,9 @@ from pydantic import BaseModel, Field
 from .models import Entry
 from .store import FolderUnavailable, Problem, Store
 
-SCHEMA = 1
+SCHEMA = 2
+Status = Literal["active", "deleted", "failed_draft", "passage_missing", "duplicate"]
+LISTS = ("sectors", "attack_types", "organizations", "audience", "grade_levels")
 
 
 class Filters(BaseModel):
@@ -24,6 +26,11 @@ class Filters(BaseModel):
     date_to: date | None = None
     sectors: list[str] = Field(default_factory=list)
     attack_types: list[str] = Field(default_factory=list)
+    organizations: list[str] = Field(default_factory=list)
+    publishers: list[str] = Field(default_factory=list)
+    audience: list[str] = Field(default_factory=list)
+    grade_levels: list[str] = Field(default_factory=list)
+    status: Status = "active"
 
 
 class Row(BaseModel):
@@ -36,21 +43,33 @@ class Row(BaseModel):
     topics: list[str]
     duplicate_of: str | None
     has_failed_draft: bool
+    passage_missing: bool
+    deleted: bool
+    incident_id: str | None
 
 
 class _Record(BaseModel):
     row: Row
     topic_ids: list[str]
-    sectors: list[str]
-    attack_types: list[str]
+    lists: dict[str, list[str]]
 
     def matches(self, f: Filters) -> bool:
-        when = self.row.published_on or self.row.added_on
+        row = self.row
+        when = row.published_on or row.added_on
+        status = {
+            "active": True,
+            "deleted": row.deleted,
+            "failed_draft": row.has_failed_draft,
+            "passage_missing": row.passage_missing,
+            "duplicate": row.duplicate_of is not None,
+        }
         return (
-            (not f.topic_ids or bool(set(f.topic_ids) & set(self.topic_ids)))
-            and (not f.kinds or self.row.kind in f.kinds)
-            and (not f.sectors or bool(set(f.sectors) & set(self.sectors)))
-            and (not f.attack_types or bool(set(f.attack_types) & set(self.attack_types)))
+            row.deleted == (f.status == "deleted")
+            and status[f.status]
+            and (not f.topic_ids or bool(set(f.topic_ids) & set(self.topic_ids)))
+            and (not f.kinds or row.kind in f.kinds)
+            and (not f.publishers or row.publisher in f.publishers)
+            and all(not (chosen := getattr(f, name)) or set(chosen) & set(self.lists[name]) for name in LISTS)
             and (f.date_from is None or when >= f.date_from)
             and (f.date_to is None or when <= f.date_to)
         )
@@ -77,7 +96,7 @@ class Index:
 
         result = store.scan()
         topics = store.resolved_topics()
-        entries = sorted((e for e in result.entries if not e.deleted), key=lambda e: (e.created_at, e.id))
+        entries = sorted(result.entries, key=lambda e: (e.created_at, e.id))
         originals: dict[str, str] = {}
         complete = not any(p.kind == "unreadable" for p in result.problems)  # otherwise try again next time
         with self._db() as db:
@@ -86,7 +105,8 @@ class Index:
             db.executemany("DELETE FROM entries WHERE id = ?", [(i,) for i in gone])
             db.executemany("DELETE FROM words WHERE id = ?", [(i,) for i in gone])
             for position, entry in enumerate(entries):
-                original = originals.setdefault(entry.canonical_url, entry.id) if entry.canonical_url else entry.id
+                canonical = None if entry.deleted else entry.canonical_url
+                original = originals.setdefault(canonical, entry.id) if canonical else entry.id
                 record = _record(entry, None if original == entry.id else original, topics)
                 version = f"{store.path}:{entry.revision}:{entry.updated_at.isoformat()}"
                 if versions.get(entry.id) != version:
@@ -98,7 +118,7 @@ class Index:
                     db.execute("INSERT INTO words VALUES (?,?,?,?)", (entry.id, entry.title, _notes(entry), source))
                 db.execute(
                     "INSERT OR REPLACE INTO entries VALUES (?,?,?,?,?)",
-                    (entry.id, version, entry.canonical_url, position, record.model_dump_json()),
+                    (entry.id, version, canonical, position, record.model_dump_json()),
                 )
             problems = json.dumps([(str(p.path), p.kind, p.detail) for p in result.problems])
             db.executemany(
@@ -137,12 +157,14 @@ class Index:
             return db.execute("SELECT 1 FROM entries WHERE canonical = ?", (canonical,)).fetchone() is not None
 
     def facets(self) -> dict[str, list[str]]:
+        """Every value there is to filter by."""
         with self._db() as db:
             records = [_Record.model_validate_json(d) for (d,) in db.execute("SELECT data FROM entries")]
+        records = [r for r in records if not r.row.deleted]
         return {
             "kinds": sorted({r.row.kind for r in records}),
-            "sectors": sorted({s for r in records for s in r.sectors}),
-            "attack_types": sorted({a for r in records for a in r.attack_types}),
+            "publishers": sorted({r.row.publisher for r in records if r.row.publisher}, key=str.lower),
+            **{name: sorted({v for r in records for v in r.lists[name]}, key=str.lower) for name in LISTS},
         }
 
     def _prepare(self) -> None:
@@ -180,8 +202,11 @@ def _record(entry: Entry, duplicate_of: str | None, topics: dict) -> _Record:
         topics=list(current.values()),
         duplicate_of=duplicate_of,
         has_failed_draft=any(d.status == "failed" for d in entry.drafts),
+        passage_missing=any(not f.passage_found for f in entry.summary.key_facts),
+        deleted=entry.deleted,
+        incident_id=entry.incident_id,
     )
-    return _Record(row=row, topic_ids=list(current), sectors=entry.sectors, attack_types=entry.attack_types)
+    return _Record(row=row, topic_ids=list(current), lists={name: getattr(entry, name) for name in LISTS})
 
 
 def _notes(entry: Entry) -> str:

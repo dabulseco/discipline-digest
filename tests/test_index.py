@@ -1,8 +1,10 @@
+import sqlite3
 from datetime import date, timedelta
 
 import pytest
 
 from cybernews.index import Filters, Index
+from cybernews.models import KeyFact, Summary
 from tests.conftest import NOW, make_entry
 
 
@@ -120,6 +122,10 @@ def test_filters_and_sorting(index, store):
         "kinds": ["news", "report"],
         "sectors": ["education", "retail"],
         "attack_types": ["phishing", "ransomware"],
+        "organizations": ["Example State"],
+        "publishers": ["Example News"],
+        "audience": ["college"],
+        "grade_levels": [],
     }
 
 
@@ -150,4 +156,77 @@ def test_entry_that_was_briefly_unreadable_comes_back(index, store, sample_entry
         m.setattr(type(store.path), "read_text", offline)
         assert index.sync(store)[0].kind == "unreadable"
     assert index.sync(store) == []
+    assert ids(index.search()) == [sample_entry.id]
+
+
+def test_deleted_entries_only_show_when_asked(index, store):
+    kept = make_entry("2026-12-25-aaaaaaaa", canonical_url="https://example.com/1", sectors=["retail"])
+    gone = make_entry("2026-12-25-bbbbbbbb", canonical_url="https://example.com/2")
+    for e in (kept, gone):
+        store.save_new(e, "text")
+    store.set_deleted(gone.id, True)
+    index.sync(store)
+    assert ids(index.search()) == ids(index.search("text")) == [kept.id]
+    deleted = index.search(filters=Filters(status="deleted"))
+    assert ids(deleted) == [gone.id] and deleted[0].deleted
+    assert index.has_url("https://example.com/1") and not index.has_url("https://example.com/2")
+    assert index.facets()["sectors"] == ["retail"]
+
+
+def test_deleted_entry_is_not_the_original_of_a_duplicate(index, store):
+    older = make_entry("2026-12-25-aaaaaaaa")
+    newer = make_entry("2026-12-25-bbbbbbbb", created_at=NOW + timedelta(hours=1))
+    for e in (older, newer):
+        store.save_new(e, "text")
+    index.sync(store)
+    assert index.search()[0].duplicate_of == older.id
+    store.set_deleted(older.id, True)
+    index.sync(store)
+    assert index.search()[0].duplicate_of is None
+
+
+@pytest.mark.parametrize(
+    "filter,changes",
+    [
+        ("organizations", {"organizations": ["Wanted"]}),
+        ("publishers", {"publisher": "Wanted"}),
+        ("audience", {"audience": ["Wanted"]}),
+        ("grade_levels", {"grade_levels": ["Wanted"]}),
+    ],
+)
+def test_each_new_filter(index, store, filter, changes):
+    wanted = make_entry("2026-12-25-aaaaaaaa", **changes)
+    for e in (wanted, make_entry("2026-12-25-bbbbbbbb")):
+        store.save_new(e, "text")
+    index.sync(store)
+    assert ids(index.search(filters=Filters(**{filter: ["Wanted"]}))) == [wanted.id]
+    assert "Wanted" in index.facets()[filter]
+
+
+def test_status_filters(index, store):
+    found = Summary(overview="x", key_facts=[KeyFact(statement="s", passage="p", passage_found=True)])
+    missing = Summary(overview="x", key_facts=[KeyFact(statement="s", passage="p", passage_found=False)])
+    fine = make_entry("2026-12-25-aaaaaaaa", summary=found, incident_id="i1")
+    unsupported = make_entry("2026-12-25-bbbbbbbb", summary=missing, canonical_url="https://example.com/2")
+    failed = make_entry("2026-12-25-cccccccc", summary=found, canonical_url="https://example.com/3")
+    failed.drafts[0].status = "failed"
+    copy = make_entry("2026-12-25-dddddddd", summary=found)
+    for e in (fine, unsupported, failed, copy):
+        store.save_new(e, "text")
+    index.sync(store)
+    assert len(index.search()) == 4
+    assert ids(index.search(filters=Filters(status="passage_missing"))) == [unsupported.id]
+    assert ids(index.search(filters=Filters(status="failed_draft"))) == [failed.id]
+    assert ids(index.search(filters=Filters(status="duplicate"))) == [copy.id]
+
+
+def test_index_from_plan_1_is_rebuilt(index_path, store, sample_entry):
+    store.save_new(sample_entry, "text")
+    Index(index_path).sync(store)
+    db = sqlite3.connect(index_path)
+    db.execute("PRAGMA user_version = 1")
+    db.commit(), db.close()
+    index = Index(index_path)
+    assert index.search() == []
+    index.sync(store)
     assert ids(index.search()) == [sample_entry.id]
