@@ -139,7 +139,7 @@ class Incident(BaseModel):
     updated_at: Moment
 
 
-SECTIONS = ("what_happened", "patterns", "changes_over_time", "source_disagreements", "gaps", "learning_standards")
+SECTIONS = ("what_happened", "patterns", "changes_over_time", "reports_and_guidance", "source_disagreements", "gaps", "learning_standards")
 
 
 class BriefPoint(BaseModel):

@@ -181,7 +181,7 @@ Web text is untrusted. Prompts present it as material to analyze, models get no 
 1. The user picks a topic or types what they are writing about, and optionally a date range.
 2. The app proposes matching entries, grouped by incident. The user includes or excludes them.
 3. The three models draft from the selected entries and the primary merges, as with entries. A "primary only, faster" switch is offered. **(call)**
-4. Sections: what happened, patterns, what changed over time, where sources disagree, gaps in the collection.
+4. Sections: what happened, patterns, what changed over time, what reports and guidance say, where sources disagree, gaps in the collection.
 5. Every point cites entries, such as [1][4]. Code checks that citations refer to selected entries and flags points with none.
 6. Repeat coverage of one incident counts as one event, with all its sources listed.
 7. The primary then writes the executive summary and the title from the finished points. A title that the user typed is kept.

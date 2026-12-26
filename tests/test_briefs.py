@@ -413,7 +413,7 @@ def test_summary_that_matches_its_points_is_written_once(brief, fake_llm):
     fake_llm.sentences = [{"text": "A portal was offline for 3 days, at unknown cost.", "points": [1, 2], "sources": [1]}]
     result = brief(entry("a", title="Offline for 3 days"))
     assert len(summary_calls(fake_llm)) == 1 and result.executive_summary[0].problems == []
-    assert [len(p) for p in result.sections.values()] == [1, 0, 0, 0, 1, 0]
+    assert [len(p) for p in result.sections.values()] == [1, 0, 0, 0, 0, 1, 0]
 
 
 def test_summary_is_corrected_when_a_point_is_not_covered(brief, fake_llm):
@@ -503,3 +503,11 @@ def test_correction_asks_for_a_point_rather_than_a_shorter_summary(brief, fake_l
     fake_llm.sentences.append({"text": "It lasted 3 days.", "points": [], "sources": [1]})
     brief(entry("a"))
     assert "add a point" in summary_calls(fake_llm)[1]
+
+
+def test_reports_and_guidance_have_their_own_section(brief, fake_llm):
+    fake_llm.brief = {"reports_and_guidance": [{"text": "A yearly report counts more scams.", "sources": [1]}]}
+    result = brief(entry("a", kind="report"))
+    assert [p.text for p in result.sections["reports_and_guidance"]] == ["A yearly report counts more scams."]
+    assert 'section="reports_and_guidance"' in summary_calls(fake_llm)[0]
+    assert "- reports_and_guidance:" in prompts.brief_draft() and "reports and guidance" in prompts.brief_summary()

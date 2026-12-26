@@ -85,3 +85,9 @@ def test_points_outside_the_summary_have_their_own_heading():
     brief = make_brief(sections={"other_points": [BriefPoint(text="A detail.", cites=[1])]})
     page = as_html(brief).decode()
     assert "Other details, not in the summary" in page and "A detail." in page
+
+
+def test_reports_and_guidance_are_shown():
+    brief = make_brief(sections={"reports_and_guidance": [BriefPoint(text="Scams rose.", cites=[1])]})
+    assert "What reports and guidance say" in as_html(brief).decode()
+    assert any("What reports and guidance say" in text for _, text in word(brief)[0])

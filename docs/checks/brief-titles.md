@@ -2,7 +2,7 @@
 
 | Check | Result |
 |---|---|
-| Automated tests | 485 passed |
+| Automated tests | 487 passed |
 | Four real briefs from 4 or 11 public reports, cloud models | 11 to 17 seconds; each title says what its summary says |
 | Points not covered by the first summary | 2 of 4 briefs had two each; the second try covered them all |
 | Summary sentences without support in the points | None by the app's checks |
@@ -27,3 +27,8 @@ Not checked: the fuller instructions with local models.
 
 Found and corrected in the wording: two summaries said that a school district was breached through a flaw that the source only says
 the group is known to use. The final wording did not repeat this in three runs, but no code can detect such a mistake.
+
+## Section "What reports and guidance say", 2026-12-26
+
+Before it, a yearly report and a guidance article were cited in none of three briefs. With it, two real briefs cited all 11 entries, had 71 and 64 points
+(15 of them in the new section), and their summaries of 519 and 560 words cover it. In each, one point stayed outside the summary and was set apart.

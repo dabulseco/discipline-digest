@@ -96,8 +96,11 @@ rather than squeezing several into one, and do not say the same thing twice.
 what happened to whom and when; how the attackers got in; what was taken or disrupted and how many were affected; \
 the response; the cost; what followed.
 - patterns: what several events have in common, such as causes, methods, effects or responses, with one point for each. \
-Only if at least two different events show it; cite entries from each. Also what reports and guidance found across many cases.
+Only if at least two different events show it; cite entries from each.
 - changes_over_time: what differs between earlier and later events. Only if the dates support it.
+- reports_and_guidance: what entries of kind "report" and "guidance" find or advise that bears on the subject, such as totals, \
+trends, causes and recommended steps. Use every such entry, with a separate point for each finding or piece of advice, \
+and say who says it. Leave news reports of single events out of this section.
 - source_disagreements: facts on which entries contradict each other. Say what each one says.
 - gaps: what someone writing about this subject would still need, and the entries do not tell.
 - learning_standards: which standards or skills relate to the subject, and how.
@@ -140,7 +143,7 @@ and then the points as the details that support it. The three must tell the same
 Summary: one comprehensive, detailed paragraph, usually of 10 to 16 sentences and 300 to 450 words, for a reader who may read \
 nothing else. Write less only if there is little to say. Give it as a list of sentences that read well one after another.
 - Start with the most important conclusion about the subject. Then cover the main events with who was affected, what \
-happened and the key figures; what they have in common and what changed; where sources disagree; and what is not known.
+happened and the key figures; what they have in common and what changed; what reports and guidance find or advise; where sources disagree; and what is not known.
 - Mention learning standards at the end if the brief has any. Skip whatever the brief has nothing about.
 - Every sentence must be supported by one or more points. Give the numbers of all of those points in "points". \
 A point supports a sentence if it says the same or gives more detail about it, so most sentences have several.

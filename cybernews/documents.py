@@ -18,6 +18,7 @@ SECTION_TITLES = {
     "what_happened": "What happened",
     "patterns": "Patterns",
     "changes_over_time": "What changed over time",
+    "reports_and_guidance": "What reports and guidance say",
     "source_disagreements": "Where sources disagree",
     "gaps": "Gaps in the collection",
     "learning_standards": "Related learning standards",

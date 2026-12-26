@@ -45,6 +45,7 @@ class BriefForm(Tidy):
     what_happened: list[PointForm] = Field(default_factory=list)
     patterns: list[PointForm] = Field(default_factory=list)
     changes_over_time: list[PointForm] = Field(default_factory=list)
+    reports_and_guidance: list[PointForm] = Field(default_factory=list)
     source_disagreements: list[PointForm] = Field(default_factory=list)
     gaps: list[PointForm] = Field(default_factory=list)
     learning_standards: list[PointForm] = Field(default_factory=list)
