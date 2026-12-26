@@ -30,8 +30,10 @@ def attempt(action, *args, **kwargs) -> None:
 
 
 def save(topic: Topic) -> None:
-    name, description = st.session_state[f"name_{topic.id}"], st.session_state[f"description_{topic.id}"]
-    attempt(store.change_topic, id=topic.id, name=name, description=description)
+    """Only what was changed here, so that someone else's change is not undone."""
+    changes = {f: v for f in ("name", "description") if (v := st.session_state[f"{f}_{topic.id}"]) != getattr(topic, f)}
+    if changes:
+        attempt(store.change_topic, id=topic.id, **changes)
 
 
 def add() -> None:

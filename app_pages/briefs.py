@@ -10,7 +10,7 @@ from cybernews.models import Brief, BriefPoint, BriefRequest, KeyFact, new_id
 from cybernews.settings import load_settings
 from cybernews.store import FolderUnavailable
 
-CHANGES = {"changed": "Source entry has changed", "deleted": "Source entry was deleted"}
+CHANGES = {"changed": "Source entry has changed", "deleted": "Source entry was deleted", "missing": "Source entry is not on this computer"}
 
 settings = load_settings()
 st.title("Briefs")
@@ -33,13 +33,13 @@ def coverage(events: set, entries: int) -> str:
 # Choosing entries
 
 
-def pick(proposals: list[Proposal], context: str) -> tuple[list[str], list[str]]:
-    """Tick boxes grouped by event. Returns the entries that are ticked, and those that are not."""
+def pick(proposals: list[Proposal], context: str) -> bool:
+    """Tick boxes grouped by event. False if none is ticked."""
     summary = st.container()
     groups: dict[str, list[Proposal]] = {}
     for p in proposals:
         groups.setdefault(p.row.incident_id or p.row.id, []).append(p)
-    chosen, rest, events = [], [], set()
+    chosen, events = 0, set()
     with st.container(border=True):
         for key, group in groups.items():
             if len(group) > 1:
@@ -49,13 +49,11 @@ def pick(proposals: list[Proposal], context: str) -> tuple[list[str], list[str]]
                 details = " | ".join(str(x) for x in (row.published_on or row.added_on, row.kind, row.publisher) if x)
                 label = f"{':orange-badge[new] ' if p.is_new else ''}{ui.plain(row.title)} ({ui.plain(details)})"
                 if st.checkbox(label, p.ticked, key=f"pick_{context}_{row.id}"):
-                    chosen.append(row.id)
+                    chosen += 1
                     if row.kind != "standard" and (row.kind == "news" or row.incident_id):
                         events.add(key)
-                else:
-                    rest.append(row.id)
-    summary.caption(coverage(events, len(chosen)))
-    return chosen, rest
+    summary.caption(coverage(events, chosen))
+    return chosen > 0
 
 
 def matches(question, topic_id, date_from, date_to, previous=None) -> list[Proposal]:
@@ -77,22 +75,34 @@ def finish(proposals: list[Proposal], **request) -> None:
     # Another search starts with fresh ticks. Changing only the title does not.
     search = [request.get(k) for k in ("series_id", "question", "topic_id", "date_from", "date_to")]
     context = hashlib.sha256(repr(search).encode()).hexdigest()[:12]
-    chosen, rest = pick(proposals, context)
-    primary_only = st.checkbox(
-        "Primary model only (faster)", help="One model reads the entries, so there is nothing to compare its work with."
+    any_chosen = pick(proposals, context)
+    st.checkbox(
+        "Primary model only (faster)",
+        key="primary_only",
+        help="One model reads the entries, so there is nothing to compare its work with.",
     )
-    already = request.pop("already_there", [])
-    if st.button("Write brief", type="primary", disabled=not chosen):
-        excluded = [*rest, *(i for i in already if i not in chosen and i not in rest)]
-        id = new_id()
-        request = {"series_id": id} | request
-        ui.get_queue().add_brief(
-            BriefRequest(id=id, entry_ids=chosen, excluded_ids=excluded, primary_only=primary_only, **request)
-        )
-        runner.start_in_background()
-        stop_choosing()
-        st.toast("The brief is being written.")
-        st.rerun()
+    shown = [p.row.id for p in proposals]
+    st.button("Write brief", type="primary", disabled=not any_chosen, on_click=start, args=(shown, context, request))
+
+
+def start(shown: list[str], context: str, request: dict) -> None:
+    """Uses the entries that were on the screen, even if others have been added since."""
+    state = st.session_state
+    chosen = [i for i in shown if state.get(f"pick_{context}_{i}")]
+    if not chosen:
+        return
+    offered = dict.fromkeys([*shown, *request.pop("already_there", [])])
+    title = state.get("brief_title", "").strip() or request.pop("title")
+    id = new_id()
+    request = {"series_id": id} | request | {"title": title}
+    excluded = [i for i in offered if i not in chosen]
+    ui.get_queue().add_brief(
+        BriefRequest(id=id, entry_ids=chosen, excluded_ids=excluded, primary_only=state.primary_only, **request)
+    )
+    runner.start_in_background()
+    stop_choosing()
+    close()  # the list of briefs shows progress
+    st.toast("The brief is being written.")
 
 
 def stop_choosing() -> None:
@@ -107,7 +117,8 @@ def new_brief() -> None:
         st.button("Start over", on_click=stop_choosing)
         rows = {r.id: r for r in index.search()}
         proposals = [Proposal(rows[i], True) for i in picked["ids"] if i in rows]
-        title = st.text_input("Title", picked["question"] or "Selected entries").strip() or "Selected entries"
+        title = picked["question"] or "Selected entries"
+        st.text_input("Title", title, key="brief_title")
         # What the search would also have found is not new later on.
         found = matches(picked["question"], None, None, None) if picked["question"] else []
         finish(proposals, title=title, question=picked["question"], already_there=[p.row.id for p in found])
@@ -119,7 +130,15 @@ def new_brief() -> None:
         question = subject_box.text_input("What are you writing about?", placeholder="attacks on schools").strip() or None
     else:
         names = {t.id: t.name for t in sorted(topics.values(), key=lambda t: t.name.lower())}
-        topic_id = subject_box.selectbox("Topic", list(names), None, format_func=names.get, placeholder="Choose a topic")
+        topic_id = subject_box.selectbox(
+            "Topic",
+            [i for i in ui.with_chosen(list(names), "brief_topic") if i in topics],
+            None,
+            format_func=lambda i: topics[i].name,
+            placeholder="Choose a topic",
+            key="brief_topic",
+        )
+        topic_id = topics[topic_id].id if topic_id else None  # it may have been merged since it was chosen
     date_from, date_to = ui.choose_dates(period_box)
     if question or topic_id:
         finish(
@@ -224,6 +243,9 @@ def show(brief: Brief) -> None:
     st.caption(ui.plain(models))
     if brief.read_in_groups:
         st.caption("There were too many entries to read at once, so they were read in groups and then combined.")
+    if brief.shortened:
+        numbers = ", ".join(map(str, brief.shortened))
+        st.caption(f"Some facts were left out for at least one model, because these sources were too long for it: {numbers}")
 
 
 opened = next((b for b in briefs if b.id == st.query_params.get("brief")), None)
@@ -244,5 +266,6 @@ else:
     for brief in latest.values():
         label = f"{ui.plain(brief.title)} (version {brief.version}, {brief.created_at.astimezone().date()})"
         if st.button(label, key=f"open_{brief.id}", type="tertiary"):
+            stop_choosing()
             st.query_params["brief"] = brief.id
             st.rerun()

@@ -130,3 +130,40 @@ def test_same_event_needs_a_named_victim(store, add, check, fake_llm, victim):
     fake_llm.same_event, fake_llm.victim = {"A": "yes"}, victim
     check(b)
     assert incident(store, b) is None and store.load(b.id).incident_suggestions == [a.id]
+
+
+def meanwhile(fake_llm, action):
+    """Something a person does while the model is thinking."""
+    original = fake_llm.chat_json
+
+    def chat_json(*args):
+        action()
+        return original(*args)
+
+    fake_llm.chat_json = chat_json
+
+
+def test_events_joined_by_a_person_meanwhile_are_not_merged(store, add, check, fake_llm):
+    a, b, c, d = (add(x) for x in "abcd")
+    join(store, a.id, b.id)
+    fake_llm.same_event = {"A": "yes"}
+    meanwhile(fake_llm, lambda: join(store, d.id, c.id))
+    check(d)
+    assert incident(store, d) == incident(store, c) != incident(store, a)
+
+
+def test_decision_made_meanwhile_is_kept(store, add, check, fake_llm):
+    a, b = add("a"), add("b")
+    fake_llm.same_event = {"A": "yes"}
+    meanwhile(fake_llm, lambda: dismiss(store, a.id, b.id))
+    check(b)
+    assert incident(store, a) is incident(store, b) is None and store.load(b.id).not_same_event == [a.id]
+
+
+def test_entry_split_off_meanwhile_is_left_alone(store, add, check, fake_llm):
+    a, b, c = add("a"), add("b"), add("c")
+    join(store, a.id, b.id)
+    fake_llm.same_event = {"A": "yes"}
+    meanwhile(fake_llm, lambda: split(store, a.id))
+    check(c)
+    assert incident(store, a) is None

@@ -63,20 +63,24 @@ class JobQueue:
 
     def add_reread(self, entry: Entry, download: bool) -> Job:
         """Read an entry again, from its web page or from the text saved with it."""
-        with self._db() as db:
-            row = db.execute(
-                "SELECT id FROM jobs WHERE entry_id = ? AND state != 'done' AND kind LIKE 'reread%'", (entry.id,)
-            ).fetchone()
-        if row:
-            return self.get(row[0])
+        if job := self._still_running("entry_id = ? AND kind LIKE 'reread%'", entry.id):
+            return job
         kind = "reread_page" if download else "reread_text"
         return self._add(kind, f"Read again: {entry.title}", entry.url, entry_id=entry.id)
 
     def add_group(self) -> Job:
         """Look through all entries for reports of the same event."""
+        return self._still_running("kind = 'group'") or self._add("group", "Find reports of the same event", None)
+
+    def _still_running(self, condition: str, *values: str) -> Job | None:
+        """An unfinished job like this. One that failed is removed, so that a new one can take its place."""
         with self._db() as db:
-            row = db.execute("SELECT id FROM jobs WHERE kind = 'group' AND state != 'done'").fetchone()
-        return self.get(row[0]) if row else self._add("group", "Find reports of the same event", None)
+            found = db.execute(f"SELECT id, state FROM jobs WHERE state != 'done' AND {condition}", values).fetchall()
+        for id, state in found:
+            if state != "needs_attention":
+                return self.get(id)
+            self.remove(id)
+        return None
 
     def add_brief(self, request: BriefRequest) -> Job:
         data = request.model_dump_json().encode("utf-8")

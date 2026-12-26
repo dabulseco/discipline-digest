@@ -82,3 +82,15 @@ def test_brief_goes_ahead_of_waiting_links(queue):
     assert (job.kind, job.entry_id, job.label) == ("brief", request.id, request.title)
     assert BriefRequest.model_validate_json(job.payload_path.read_text(encoding="utf-8")) == request
     assert queue.claim_next().id == job.id and queue.claim_next().kind == "link"
+
+
+def test_another_way_of_reading_replaces_a_failed_one(queue, sample_entry):
+    failed = queue.add_reread(sample_entry, download=True)
+    queue.set_state(failed.id, "needs_attention", "Blocked.")
+    job = queue.add_reread(sample_entry, download=False)
+    assert (job.kind, job.state) == ("reread_text", "waiting") and [j.id for j in queue.all()] == [job.id]
+
+
+def test_failed_event_check_can_be_started_again(queue):
+    queue.set_state(queue.add_group().id, "needs_attention", "Failed.")
+    assert queue.add_group().state == "waiting" and len(queue.all()) == 1

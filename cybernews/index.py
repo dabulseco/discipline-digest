@@ -104,6 +104,20 @@ class Index:
         entries = sorted(result.entries, key=lambda e: (e.created_at, e.id))
         originals: dict[str, str] = {}
         complete = not any(p.kind == "unreadable" for p in result.problems)  # otherwise try again next time
+
+        def version_of(entry: Entry) -> str:
+            return f"{store.path}:{entry.revision}:{entry.updated_at.isoformat()}"
+
+        # Read before writing begins: a folder that still has to download files would lock out the rest of the app.
+        with self._db() as db:
+            versions = dict(db.execute("SELECT id, version FROM entries"))
+        sources: dict[str, str] = {}
+        for entry in entries:
+            if versions.get(entry.id) != version_of(entry):
+                try:
+                    sources[entry.id] = store.source_text(entry.id)
+                except (FolderUnavailable, OSError, UnicodeDecodeError):  # not synced yet
+                    pass
         with self._db() as db:
             versions = dict(db.execute("SELECT id, version FROM entries"))
             gone = set(versions) - {e.id for e in entries}
@@ -114,12 +128,11 @@ class Index:
                 canonical = None if entry.deleted else entry.canonical_url
                 original = originals.setdefault(canonical, entry.id) if canonical else entry.id
                 record = _record(entry, None if original == entry.id else original, topics, incidents)
-                version = f"{store.path}:{entry.revision}:{entry.updated_at.isoformat()}"
+                version = version_of(entry)
                 if versions.get(entry.id) != version:
-                    try:
-                        source = store.source_text(entry.id)
-                    except (FolderUnavailable, OSError, UnicodeDecodeError):  # not synced yet
-                        source, version, complete = "", "", False
+                    if entry.id not in sources:
+                        version, complete = "", False  # try again next time
+                    source = sources.get(entry.id, "")
                     db.execute("DELETE FROM words WHERE id = ?", (entry.id,))
                     db.execute("INSERT INTO words VALUES (?,?,?,?)", (entry.id, entry.title, _notes(entry), source))
                 db.execute(

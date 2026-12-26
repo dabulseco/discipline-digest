@@ -305,3 +305,18 @@ def test_joined_events_show_as_one(index, store):
     store.save_incident(old.model_copy(update={"status": "merged", "merged_into": "other", "revision": 2}))
     index.sync(store)
     assert {(r.incident_id, r.incident_name) for r in index.search()} == {("other", "Renamed")}
+
+
+def test_slow_folder_does_not_lock_the_index(index, index_path, store, sample_entry, monkeypatch):
+    store.save_new(sample_entry, "text")
+    original = store.source_text
+
+    def source_text(id):
+        other = sqlite3.connect(index_path, timeout=0)  # another part of the app, at the same moment
+        other.execute("INSERT INTO vectors VALUES ('x', 'm', '', '')")
+        other.commit(), other.close()
+        return original(id)
+
+    monkeypatch.setattr(store, "source_text", source_text)
+    index.sync(store)
+    assert ids(index.search("text")) == [sample_entry.id]

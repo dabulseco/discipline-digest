@@ -11,6 +11,7 @@ from cybernews.incidents import join
 from cybernews.models import BriefRequest, KeyFact, Summary
 from cybernews.settings import Settings, load_settings, save_settings
 from tests.conftest import FakeLLM, make_entry, make_request
+from tests.test_store import conflict
 from tests.test_urls import NOTES
 
 ROOT = Path(__file__).parent.parent
@@ -738,3 +739,108 @@ def test_brief_in_progress_is_shown(ready, on_topic):
     queue.set_state(job.id, "needs_attention", "Too few models finished.")
     at = open_page(BRIEFS)
     assert "Too few models finished" in words(at) and button(at, "Retry")
+
+
+def test_filters_survive_new_entries(ready):
+    ready.save_new(make_entry("2026-12-25-aaaaaaaa", title="Wanted", sectors=["education"]), "text")
+    ready.save_new(make_entry("2026-12-25-bbbbbbbb", title="Other", sectors=["retail"], canonical_url="b"), "text")
+    at = open_page("streamlit_app.py")
+    field(at.multiselect, "Sector").set_value(["education"]).run()
+    assert titles(at.dataframe[0]) == ["Wanted"]
+    ready.save_new(make_entry("2026-12-25-cccccccc", title="New", sectors=["banking"], canonical_url="c"), "text")
+    ready.suggest_topic("Banks")
+    button(at, "Create brief from these").click().run()
+    assert not at.exception
+    boxes = [box for box in at.checkbox if (box.key or "").startswith("pick_")]
+    assert [box.key.endswith("aaaaaaaa") for box in boxes] == [True]
+
+
+def test_filter_keeps_a_value_that_is_gone(ready, sample_entry):
+    ready.save_new(sample_entry, "text")
+    at = open_page(LIBRARY)
+    field(at.multiselect, "Sector").set_value(["education"]).run()
+    ready.set_deleted(sample_entry.id, True)
+    at.run()
+    assert not at.exception and field(at.multiselect, "Sector").value == ["education"]
+
+
+def test_new_topic_does_not_lose_the_brief_being_prepared(ready, on_topic):
+    at = open_page(BRIEFS)
+    field(at.selectbox, "Topic").select("starter-education-sector").run()
+    ready.suggest_topic("A new topic")
+    late = make_entry("2026-12-25-ffffffff", canonical_url="f", title="Late", topic_ids=["starter-education-sector"])
+    ready.save_new(late, "text")
+    button(at, "Write brief").click().run()
+    [request] = queued()
+    assert set(request.entry_ids) == {e.id for e in on_topic}  # only what was on the screen
+
+
+def start_conflict(ready, entry):
+    ready.save_new(entry, "text")
+    at = open_page(LIBRARY, entry=entry.id)
+    button(at, "Edit").click().run()
+    ready.update(entry.model_copy(update={"title": "Theirs"}))
+    field(at.text_input, "Title").input("Mine")
+    button(at, "Save").click().run()
+    return at
+
+
+def test_version_that_was_never_shown_is_not_replaced(ready, sample_entry):
+    at = start_conflict(ready, sample_entry)
+    ready.update(ready.load(sample_entry.id).model_copy(update={"title": "Third"}))
+    button(at, "Save my version").click().run()
+    assert not at.exception and ready.load(sample_entry.id).title == "Third" and "Third" in words(at)
+    button(at, "Save my version").click().run()
+    assert ready.load(sample_entry.id).title == "Mine"
+
+
+def test_conflict_says_if_the_other_person_deleted_the_entry(ready, sample_entry):
+    at = start_conflict(ready, sample_entry)
+    ready.set_deleted(sample_entry.id, True)
+    at.run()
+    assert "deleted" in words(at)
+    button(at, "Save my version").click().run()
+    saved = ready.load(sample_entry.id)
+    assert (saved.title, saved.deleted) == ("Mine", False)
+
+
+@pytest.mark.parametrize("choice,title", [("Use the other version", "A's title"), ("Keep this version", "B's title")])
+def test_versions_from_two_computers_can_be_compared(ready, sample_entry, choice, title):
+    conflict(ready, sample_entry)
+    at = open_page(LIBRARY, entry=sample_entry.id)
+    assert "A's title" in words(at) and "saved on two computers" in words(at)
+    button(at, choice).click().run()
+    assert not at.exception and ready.load(sample_entry.id).title == title
+    assert "saved on two computers" not in words(at)
+
+
+def test_saved_brief_opens_while_choosing_entries(ready, written):
+    at = open_page("streamlit_app.py")
+    button(at, "Create brief from these").click().run()
+    button(at, "Education").click().run()
+    assert at.header[0].value == "Education"
+
+
+def test_refresh_shows_its_progress(ready, written):
+    at = open_page(BRIEFS, brief=written.id)
+    button(at, "Refresh").click().run()
+    button(at, "Write brief").click().run()
+    assert "Progress" in words(at) and "Waiting" in words(at)
+
+
+def test_changing_a_description_keeps_a_name_changed_elsewhere(ready):
+    topic = ready.add_topic("Botnets")
+    at = open_page(TOPICS_PAGE)
+    ready.change_topic(topic.id, name="Bot networks")
+    next(t for t in at.text_input if t.key == f"description_{topic.id}").input("Hijacked devices.")
+    topic_button(at, "save", topic).click().run()
+    changed = ready.resolve_topic(topic.id)
+    assert (changed.name, changed.description) == ("Bot networks", "Hijacked devices.")
+
+
+def test_old_publication_dates_can_be_edited(ready):
+    entry = make_entry(published_on=date(1899, 5, 1))
+    ready.save_new(entry, "text")
+    at = open_page(LIBRARY, entry=entry.id)
+    button(at, "Edit").click().run()
+    assert not at.exception

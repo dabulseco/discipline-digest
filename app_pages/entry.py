@@ -66,6 +66,7 @@ def show(entry: Entry, store: Store, index: Index) -> None:
         else:
             show_form(editing, store, index)
         return
+    show_other_versions(entry, store)
     show_details(entry, store)
     if not entry.deleted:
         show_event(entry, store, index)
@@ -182,7 +183,7 @@ def start_editing(entry: Entry) -> None:
 
 
 def stop_editing() -> None:
-    for name in ("editing", "choices", "my_changes"):
+    for name in ("editing", "choices", "my_changes", "compared"):
         st.session_state.pop(name, None)
 
 
@@ -202,7 +203,10 @@ def show_form(entry: Entry, store: Store, index: Index) -> None:
         values["kind"] = columns[0].selectbox("Kind", KINDS, KINDS.index(entry.kind), format_func=str.capitalize)
         values["publisher"] = columns[1].text_input("Publisher", entry.publisher or "").strip() or None
         values["published_on"] = columns[2].date_input(
-            "Published", entry.published_on, min_value=date(1970, 1, 1), max_value=date(2100, 1, 1)
+            "Published",
+            entry.published_on,
+            min_value=min(date(1970, 1, 1), entry.published_on or date.max),
+            max_value=max(date(2100, 1, 1), entry.published_on or date.min),
         )
         topics = st.multiselect("Topics", list(names), current_topics, format_func=names.get)
         # Left alone unless changed: the entry may refer to a topic by an older id.
@@ -258,23 +262,50 @@ def save_changes(entry: Entry, changes: dict, store: Store) -> bool:
     return True
 
 
+def compare(one: Entry, other: Entry, labels: tuple[str, str], store: Store) -> None:
+    for field, *values in differences(one, other):
+        with st.container(border=True):
+            st.markdown(f"**{field_name(field).capitalize()}**")
+            for column, label, value in zip(st.columns(2), labels, values):
+                column.caption(label)
+                column.text(readable(field, value, store))
+
+
+def show_other_versions(entry: Entry, store: Store) -> None:
+    for number, other in enumerate(store.other_versions(entry)):
+        if not differences(entry, other) and entry.deleted == other.deleted:
+            continue  # they differ only in what the app itself keeps track of
+        with st.container(border=True):
+            st.warning("This entry was saved on two computers at the same time. Choose which version to keep.")
+            compare(entry, other, ("This version", "The other"), store)
+            if entry.deleted != other.deleted:
+                st.markdown(f"{'This' if entry.deleted else 'The other'} version is deleted.")
+            with st.container(horizontal=True):
+                for label, keep, drop in (("Keep this version", entry, other), ("Use the other version", other, entry)):
+                    st.button(label, key=f"{label}_{number}", on_click=attempt, args=(store.settle, keep, drop))
+
+
 def show_conflict(theirs: Entry, store: Store) -> None:
     changes = st.session_state.my_changes
     mine = apply_edits(theirs, changes)
     st.header("This entry was changed somewhere else")
     st.markdown("Your changes are not saved yet. Compare the two versions of what you changed:")
-    for field, my_value, their_value in differences(mine, theirs):
-        with st.container(border=True):
-            st.markdown(f"**{field_name(field).capitalize()}**")
-            for column, label, value in zip(st.columns(2), ("Yours", "The other"), (my_value, their_value)):
-                column.caption(label)
-                column.text(readable(field, value, store))
+    compare(mine, theirs, ("Yours", "The other"), store)
+    if theirs.deleted:
+        st.warning("The other person deleted this entry. Saving your version brings it back.")
+    # A version that was never on the screen must not be replaced.
+    version = (theirs.revision, theirs.updated_at)
+    seen = st.session_state.get("compared", version) == version
+    st.session_state.compared = version
     st.caption("Saving yours changes only these fields. Everything else keeps the other version.")
     with st.container(horizontal=True):
         if st.button("Save my version", type="primary"):
-            if save_changes(theirs, changes, store):
-                stop_editing()
-            st.rerun()
+            if not seen:
+                st.warning("It was changed again just now. Compare once more before saving.")
+            else:
+                if save_changes(theirs.model_copy(update={"deleted": False}), changes, store):
+                    stop_editing()
+                st.rerun()
         st.button("Keep the other version", on_click=stop_editing)
 
 

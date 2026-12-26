@@ -1,3 +1,4 @@
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -420,3 +421,21 @@ def test_brief_leaves_out_entries_deleted_meanwhile(env, two):
     job = env.queue.add_brief(make_request([two[0].id]))
     env.run()
     assert "deleted" in env.queue.get(job.id).message and env.queue.get(job.id).state == "needs_attention"
+
+
+def test_busy_index_does_not_affect_jobs(env, monkeypatch):
+    def locked(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(Index, "sync", locked)
+    job = env.queue.add_link("https://example.com/a")
+    assert env.run() == 1 and env.queue.get(job.id).state == "done"
+
+
+def test_versions_are_numbered_when_saved(env, two):
+    first = make_request([two[0].id])
+    again = [make_request([two[0].id], series_id=first.series_id, version=2) for _ in range(2)]
+    for request in (first, *again):
+        env.queue.add_brief(request)
+    env.run()
+    assert sorted(b.version for b in env.store.briefs()) == [1, 2, 3]

@@ -35,6 +35,12 @@ def choose_dates(box) -> tuple[date | None, date | None]:
     return from_box.date_input("From", None, **limits), to_box.date_input("To", None, **limits)
 
 
+def with_chosen(options: list, key: str) -> list:
+    """The options of a widget, with what is chosen in it. Streamlit forgets a choice that is no longer an option."""
+    chosen = st.session_state.get(key) or []
+    return list(dict.fromkeys([*options, *(chosen if isinstance(chosen, list) else [chosen])]))
+
+
 def entries(number: int) -> str:
     return f"{number} {'entry' if number == 1 else 'entries'}"
 

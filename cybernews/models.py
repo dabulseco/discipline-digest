@@ -187,6 +187,7 @@ class Brief(BriefRequest):
     failed_models: list[str]
     primary_model: str
     read_in_groups: bool
+    shortened: list[int] = Field(default_factory=list)  # sources too long to be read whole
 
 
 class Topic(BaseModel):

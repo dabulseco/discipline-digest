@@ -84,8 +84,16 @@ def file_entry(
         log.warning("Could not check for reports of the same event: %s", type(e).__name__)
         return False
     answers = {a.number: a.verdict() for a in reply.answers}
-    same = [o for n, o in enumerate(others, 1) if answers.get(n) == "yes"]
-    unsure = [o.id for n, o in enumerate(others, 1) if answers.get(n) == "unsure"]
+    # A person may have decided something while the model was thinking. That always wins.
+    asked = [o.id for o in others]
+    current = {e.id: e for e in store.scan().entries if e.id in (entry.id, *asked)}
+    entry = current.get(entry.id)
+    if entry is None or entry.deleted or entry.incident_id or "incident_id" in entry.edited_fields:
+        return True
+    allowed = {o.id for o in candidates(entry, list(current.values()), asked)}
+    verdicts = {id: answers.get(n) for n, id in enumerate(asked, 1) if id in allowed}
+    same = [current[id] for id, verdict in verdicts.items() if verdict == "yes"]
+    unsure = [id for id, verdict in verdicts.items() if verdict == "unsure"]
     incidents = store.resolved_incidents()
     if len({incidents[o.incident_id].id for o in same if o.incident_id in incidents}) > 1:
         unsure, same = [*(o.id for o in same), *unsure], []  # only a person may join two events

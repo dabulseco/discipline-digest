@@ -6,6 +6,7 @@ from cybernews import prompts
 from cybernews.briefs import changed_sources, check_points, propose, write
 from cybernews.edits import apply_edits
 from cybernews.index import Index
+from cybernews.llm import PromptTooLong
 from cybernews.models import BriefPoint, BriefSource, KeyFact, Summary
 from cybernews.pipeline import MergeFailed, NotEnoughDrafts
 from tests.conftest import make_entry, make_request
@@ -236,7 +237,7 @@ def test_only_changes_to_what_was_relied_on_count(brief):
     ):
         assert after(apply_edits(a, changes)) == {1: "changed"}
     assert after(a.model_copy(update={"url": "https://example.com/other"})) == {1: "changed"}
-    assert after(a.model_copy(update={"deleted": True})) == changed_sources(result, {}) == {1: "deleted"}
+    assert after(a.model_copy(update={"deleted": True})) == {1: "deleted"}
 
 
 def test_newest_brief_comes_first(brief, store):
@@ -265,3 +266,26 @@ def test_models_are_told_the_skills_in_a_standard(brief, fake_llm):
     result = brief(entry("a", kind="standard", skills=["password safety"], grade_levels=["6 to 8"]))
     assert "Skills: password safety" in fake_llm.text_sent_to("m2") and "6 to 8" in fake_llm.text_sent_to("m2")
     assert (result.sources[0].skills, result.sources[0].grade_levels) == (["password safety"], ["6 to 8"])
+
+
+def test_dense_entry_does_not_cut_the_entries_after_it(brief, fake_llm):
+    """The first entry needs more room than its length suggests; the others must still be read whole."""
+    original = fake_llm.chat_json
+
+    def chat_json(model, system, user, schema, num_ctx):
+        if "Dense" in user and len(user) > 2500:
+            raise PromptTooLong("too long")
+        return original(model, system, user, schema, num_ctx)
+
+    fake_llm.chat_json = chat_json
+    dense = Summary(overview="Dense.", key_facts=[KeyFact(statement=f"Dense fact {n}. " * 10, passage="") for n in range(40)])
+    plain = [entry(c, summary=Summary(overview="Plain. " * 60 + f"End of {c}.", key_facts=[])) for c in "bcdef0123456789"]
+    result = brief(entry("a", summary=dense, published_on=date(2020, 1, 1)), *plain)
+    for model in ("m1", "m2", "m3"):
+        sent = "\n".join(u for m, s, u in fake_llm.calls if m == model and s == prompts.brief_draft())
+        assert all(f"End of {c}." in sent for c in "bcdef0123456789")
+    assert result.shortened == [1] and result.read_in_groups
+
+
+def test_entry_missing_from_this_computer_is_not_called_deleted(brief):
+    assert changed_sources(brief(entry("a")), {}) == {1: "missing"}

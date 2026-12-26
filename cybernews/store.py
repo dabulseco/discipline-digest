@@ -121,25 +121,69 @@ class Store:
     def update(self, entry: Entry, source_text: str | None = None) -> Entry:
         if entry.format_version > FORMAT_VERSION:
             raise NewerFormat("This entry was written by a newer version of the app.")
-        current = self.load(entry.id)
+        copies = self._copies(entry.id)
+        current = copies[0][1]
         if current.revision != entry.revision:
             raise RevisionConflict(current)
         updated = entry.model_copy(update={"revision": entry.revision + 1, "updated_at": _now()})
         if source_text is not None:
             self._write(self.path / "sources" / f"{entry.id}.md", source_text)
-        self._write_entry(updated)
+        self._replace(copies, current, updated)
         return updated
+
+    def other_versions(self, entry: Entry) -> list[Entry]:
+        """What a sync program kept beside this entry because two computers changed it at the same time."""
+        others: list[Entry] = []
+        for _, copy in self._copies(entry.id):
+            if not any(_same(copy, known) for known in (entry, *others)):
+                others.append(copy)
+        return others
+
+    def settle(self, keep: Entry, other: Entry) -> None:
+        """Choose between two versions. The file with the other one stays in the folder under a name that is not read."""
+        copies = self._copies(keep.id)
+        newest = copies[0][1]
+        if newest not in (keep, other):
+            raise RevisionConflict(newest)
+        for path, entry in copies:
+            if _same(entry, other):
+                self._set_aside(path)
+        kept = keep if keep == newest else keep.model_copy(update={"revision": newest.revision + 1, "updated_at": _now()})
+        self._replace([(p, e) for p, e in copies if not _same(e, other)], keep, kept)
+
+    def _copies(self, id: str) -> list[tuple[Path, Entry]]:
+        """Every file with this entry, newest first."""
+        self._require_folder()
+        copies = [(p, e) for p in (self.path / "items").glob(f"{id}*.json") if (e := _read_entry(p)) and e.id == id]
+        if not copies:
+            raise KeyError(id)
+        return sorted(copies, key=lambda c: (_newest(c[1]), c[0].stem == id), reverse=True)
+
+    def _replace(self, copies: list[tuple[Path, Entry]], old: Entry, new: Entry) -> None:
+        """Save a new version without writing over one that it is not based on."""
+        main = self.path / "items" / f"{new.id}.json"
+        if main.exists() and dict(copies).get(main) != old:
+            self._move(main, main.with_name(f"{new.id} (other {secrets.token_hex(4)}).json"))
+        self._write_entry(new)
+        for path, entry in copies:
+            if path != main and entry == old:
+                self._set_aside(path)
+
+    def _set_aside(self, path: Path) -> None:
+        self._move(path, path.with_name(f"{path.name}.{secrets.token_hex(4)}.old"))
+
+    def _move(self, path: Path, to: Path) -> None:
+        try:
+            os.replace(path, to)
+        except OSError as e:
+            raise FolderUnavailable(f"Could not write to the shared folder: {self.path}") from e
 
     def set_deleted(self, id: str, deleted: bool) -> Entry:
         """Entries are only marked as deleted, so that this syncs and can be undone."""
         return self.update(self.load(id).model_copy(update={"deleted": deleted}))
 
     def load(self, id: str) -> Entry:
-        self._require_folder()
-        copies = [e for p in (self.path / "items").glob(f"{id}*.json") if (e := _read_entry(p)) and e.id == id]
-        if not copies:
-            raise KeyError(id)
-        return max(copies, key=_newest)
+        return self._copies(id)[0][1]
 
     def source_text(self, id: str) -> str:
         self._require_folder()
@@ -160,7 +204,7 @@ class Store:
                     problems.append(Problem(path, "unreadable", str(e).splitlines()[0]))
                 continue
             if path.stem != entry.id:
-                problems.append(Problem(path, "conflict_copy", f"Another copy of entry {entry.id}."))
+                problems.append(Problem(path, "conflict_copy", f"Another copy of entry {entry.id}. Open “{entry.title}” to compare."))
             if entry.id not in best or _newest(entry) > _newest(best[entry.id]):
                 best[entry.id] = entry
         return ScanResult(list(best.values()), problems)
@@ -320,6 +364,10 @@ def _resolved(records: list[Shared]) -> dict[str, Shared]:
 def _starter_id(name: str) -> str:
     """The same on every machine, in case two people set up one folder before it has synced."""
     return "starter-" + name.lower().replace(" ", "-")
+
+
+def _same(one: Entry, other: Entry) -> bool:
+    return one.model_dump(exclude={"revision", "updated_at"}) == other.model_dump(exclude={"revision", "updated_at"})
 
 
 def _stat(path: Path) -> os.stat_result | None:

@@ -25,7 +25,7 @@ store = ui.open_store(settings)
 index = ui.get_index()
 try:
     problems = index.sync(store)
-    topics = {t.id: t.name for t in store.topics() if t.status != "merged"}
+    topics = store.resolved_topics()
 except FolderUnavailable as e:
     st.error(ui.plain(str(e)))
     st.stop()
@@ -35,14 +35,24 @@ if problems:
 facets = index.facets()
 text = st.text_input("Search", placeholder="Words in the title, summary or source", icon=":material/search:")
 topic_box, kind_box, period_box, sort_box = st.columns(4)
-topic_ids = topic_box.multiselect("Topic", list(topics), format_func=topics.get, placeholder="All")
-kinds = kind_box.multiselect("Kind", facets["kinds"], format_func=str.capitalize, placeholder="All")
+current = list(dict.fromkeys(t.id for t in sorted(topics.values(), key=lambda t: t.name.lower())))
+topic_ids = topic_box.multiselect(
+    "Topic",
+    [i for i in ui.with_chosen(current, "topics") if i in topics],
+    format_func=lambda i: topics[i].name,
+    placeholder="All",
+    key="topics",
+)
+topic_ids = [topics[i].id for i in topic_ids]  # a topic may have been merged since it was chosen
+kinds = kind_box.multiselect(
+    "Kind", ui.with_chosen(facets["kinds"], "kinds"), format_func=str.capitalize, placeholder="All", key="kinds"
+)
 sort = SORTS[sort_box.selectbox("Sort", list(SORTS))]
 date_from, date_to = ui.choose_dates(period_box)
 with st.expander("More filters"):
     columns = st.columns(3)
     more = {
-        name: columns[n % 3].multiselect(label, facets[name], placeholder="All")
+        name: columns[n % 3].multiselect(label, ui.with_chosen(facets[name], name), placeholder="All", key=name)
         for n, (name, label) in enumerate(
             {
                 "sectors": "Sector",
@@ -77,6 +87,10 @@ if deleted := st.session_state.pop("just_deleted", None):
     with st.container(horizontal=True, vertical_alignment="center"):
         st.markdown(f"Deleted: {ui.plain(deleted.title)}")
         st.button("Undo", on_click=entry_view.set_deleted, args=(store, deleted, False))
+
+
+def choose_for_brief(shown: dict) -> None:
+    st.session_state.new_brief = shown
 
 
 def by_event(rows: list[Row]) -> list[Row]:
@@ -128,8 +142,11 @@ if rows:
     else:
         show_table(rows)
     with st.container(horizontal=True):
-        if status != "deleted" and st.button("Create brief from these", icon=":material/article:"):
-            st.session_state.new_brief = {"ids": [r.id for r in rows], "question": text.strip() or None}
+        # The entries are passed on as they were listed, even if others have been added since.
+        shown = {"ids": [r.id for r in rows], "question": text.strip() or None}
+        if status != "deleted" and st.button(
+            "Create brief from these", icon=":material/article:", on_click=choose_for_brief, args=(shown,)
+        ):
             st.switch_page("app_pages/briefs.py")
         topic_files = store.resolved_topics()
         csv, json = lambda: entries_csv(listed(), topic_files), lambda: entries_json(listed(), topic_files)

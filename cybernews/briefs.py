@@ -99,6 +99,15 @@ def _matches(index: Index, settings: Settings, question: str, vector: list[float
 # Writing
 
 
+@dataclass(frozen=True)
+class Reading:
+    """One model's draft, and how it had to read the entries."""
+
+    form: BriefForm
+    in_groups: bool
+    shortened: set[int]
+
+
 def write(
     llm: LLM, settings: Settings, request: BriefRequest, entries: list[Entry], on_state: Callable[[str], None]
 ) -> Brief:
@@ -108,19 +117,20 @@ def write(
     names = [settings.primary_model] if request.primary_only else settings.draft_models
     subject = f"The brief is about: {unwrap(request.question or request.title)}"
 
-    def draft(name: str) -> tuple[BriefForm | None, bool, str]:
+    def draft(name: str) -> Reading | str:
         try:
-            return *_read_all(llm, models[name], subject, sources), ""
+            return _read_all(llm, models[name], subject, sources)
         except BadModelOutput as e:
-            return None, False, str(e)
+            return str(e)
 
     on_state("summarizing")
     with ThreadPoolExecutor(max_workers=len(names) if settings.run_together else 1) as pool:
         drafts = list(pool.map(draft, names))
-    good = [form for form, _, _ in drafts if form]
-    if len(good) < min(2, len(names)):
-        raise NotEnoughDrafts([], [error for _, _, error in drafts if error])
+    readings = [d for d in drafts if isinstance(d, Reading)]
+    if len(readings) < min(2, len(names)):
+        raise NotEnoughDrafts([], [d for d in drafts if isinstance(d, str)])
 
+    good = [r.form for r in readings]
     final = good[0]
     if not request.primary_only:
         on_state("merging")
@@ -140,9 +150,10 @@ def write(
         sections=sections,
         sources=sources,
         draft_models=names,
-        failed_models=[n for n, (form, _, _) in zip(names, drafts) if form is None],
+        failed_models=[n for n, d in zip(names, drafts) if isinstance(d, str)],
         primary_model=settings.primary_model,
-        read_in_groups=any(grouped for _, grouped, _ in drafts),
+        read_in_groups=any(r.in_groups for r in readings),
+        shortened=sorted({n for r in readings for n in r.shortened}),
     )
 
 
@@ -180,25 +191,25 @@ def number_sources(entries: list[Entry]) -> list[BriefSource]:
     ]
 
 
-def _read_all(llm: LLM, model: ModelInfo, subject: str, sources: list[BriefSource]) -> tuple[BriefForm, bool]:
-    """One model's draft, and whether it had to read the entries in groups."""
+def _read_all(llm: LLM, model: ModelInfo, subject: str, sources: list[BriefSource]) -> Reading:
+    """Every entry is read. Only one that is too long by itself is shortened."""
     num_ctx, room = limits(model)
     room -= len(subject) + 1
-    groups = _groups(sources, room)
-    notes = []
-    number = 0
-    while number < len(groups):
-        text = _as_text(groups[number])[:room]
+    waiting = [(group, room) for group in _groups(sources, room)]
+    notes, shortened = [], set()
+    while waiting:
+        group, most = waiting.pop(0)
+        if len(group) == 1 and len(_as_text(group)) > most:
+            group = [_shorten(group[0], most)]
+            shortened.add(group[0].number)
+        text = _as_text(group)
         try:
             notes.append(llm.chat_json(model.name, prompts.brief_draft(), f"{subject}\n{text}", BriefForm, num_ctx))
-            number += 1
         except PromptTooLong:
             if len(text) <= SMALLEST_PART:
                 raise
-            if len(groups[number]) == 1:
-                room = len(text) // 2
-            else:
-                groups[number : number + 1] = _groups(groups[number], len(text) // 2)
+            half = len(text) // 2
+            waiting[:0] = [(part, half) for part in _groups(group, half)]
     grouped = len(notes) > 1
     while len(notes) > 1:
         batch, notes = notes[:4], notes[4:]
@@ -208,7 +219,19 @@ def _read_all(llm: LLM, model: ModelInfo, subject: str, sources: list[BriefSourc
             return llm.chat_json(model.name, prompts.brief_combine(), user, BriefForm, num_ctx)
 
         notes.append(shrinking(room, combine))
-    return notes[0], grouped
+    return Reading(notes[0], grouped, shortened)
+
+
+def _shorten(source: BriefSource, room: int) -> BriefSource:
+    """Leave out whole facts, the last ones first, and only then the end of the overview."""
+    source = source.model_copy(update={"facts": list(source.facts)})
+    while source.facts and len(_as_text([source])) > room:
+        source.facts.pop()
+    if len(_as_text([source])) > room:
+        source.skills, source.grade_levels = [], []
+    if (excess := len(_as_text([source])) - room) > 0:
+        source.overview = source.overview[: max(len(source.overview) - excess, 0)]
+    return source
 
 
 def _merge(llm: LLM, model: ModelInfo, subject: str, drafts: list[BriefForm], sources: list[BriefSource]) -> BriefForm:
@@ -332,12 +355,14 @@ def _digits(number: str) -> str:
     return number.replace(",", "").lstrip("0") or "0"
 
 
-def changed_sources(brief: Brief, entries: dict[str, Entry]) -> dict[int, Literal["changed", "deleted"]]:
+def changed_sources(brief: Brief, entries: dict[str, Entry]) -> dict[int, Literal["changed", "deleted", "missing"]]:
     """Sources whose entry no longer says what the brief relied on. Filing an entry differently does not count."""
     changed = {}
     for source in brief.sources:
         entry = entries.get(source.entry_id)
-        if entry is None or entry.deleted:
+        if entry is None:  # perhaps not synced yet
+            changed[source.number] = "missing"
+        elif entry.deleted:
             changed[source.number] = "deleted"
         elif _relied_on(entry.title, entry.url, entry.summary.overview, entry.summary.key_facts) != _relied_on(
             source.title, source.url, source.overview, source.facts

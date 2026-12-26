@@ -188,3 +188,28 @@ def test_name_of_a_merged_topic_can_be_used_again(store):
     assert store.suggest_topic("a").id == b.id  # until then, it leads to the topic it became part of
     again = store.add_topic("A")
     assert again.id != a.id and store.suggest_topic("a").id == again.id
+
+
+def conflict(store, entry):
+    """Two people edited revision 1 while offline; the sync program kept both files."""
+    store.save_new(entry, "text")
+    a = entry.model_copy(update={"revision": 2, "title": "A's title"})
+    b = entry.model_copy(update={"revision": 2, "title": "B's title", "updated_at": entry.updated_at + timedelta(hours=1)})
+    write_item(store, f"{entry.id}.json", a)
+    write_item(store, f"{entry.id} (1).json", b)
+    return a, b
+
+
+def test_saving_after_a_conflict_keeps_the_other_version(store, sample_entry):
+    a, b = conflict(store, sample_entry)
+    assert store.load(a.id).title == "B's title" and store.other_versions(b) == [a]
+    saved = store.update(b.model_copy(update={"user_notes": "note"}))
+    assert store.load(a.id) == saved
+    assert store.other_versions(saved) == [a]  # B's older file became part of the saved one
+
+
+def test_settled_version_is_set_aside_not_deleted(store, sample_entry):
+    a, b = conflict(store, sample_entry)
+    store.settle(b, a)
+    assert store.other_versions(b) == [] and store.load(a.id) == b
+    assert any("A's title" in p.read_text() for p in (store.path / "items").iterdir())

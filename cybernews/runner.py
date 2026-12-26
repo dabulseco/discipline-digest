@@ -2,6 +2,7 @@
 
 import logging
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -97,7 +98,7 @@ def fill_vectors(store: Store, llm: LLM, settings: Settings) -> Index:
             group = missing[start : start + 16]
             vectors = llm.embed(model, [text for _, text in group], "document")
             index.save_vectors(model, {id: (text, v) for (id, text), v in zip(group, vectors)})
-    except (OllamaUnavailable, BadModelOutput, FolderUnavailable) as e:
+    except (OllamaUnavailable, BadModelOutput, FolderUnavailable, sqlite3.OperationalError) as e:
         log.warning("Could not prepare search by meaning: %s", type(e).__name__)
     return index
 
@@ -140,6 +141,8 @@ def _write_brief(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Se
         raise NothingLeft("Every entry chosen for this brief has been deleted.")
     request.entry_ids = [i for i in request.entry_ids if i in {e.id for e in entries}]
     brief = write(llm, settings, request, entries, lambda state: queue.set_state(job.id, state))
+    # Numbered now, because another version may have been written since this one was asked for.
+    brief.version = max((b.version for b in store.briefs() if b.series_id == brief.series_id), default=0) + 1
     store.save_brief(brief)
     _finish(job, queue)
 
