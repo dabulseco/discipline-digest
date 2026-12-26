@@ -10,7 +10,7 @@ from cybernews.index import Index
 from cybernews.llm import ModelMissing, PromptTooLong
 from cybernews.models import BriefPoint, BriefSource, KeyFact, Summary
 from cybernews.pipeline import MergeFailed, NotEnoughDrafts
-from tests.conftest import NOW, make_entry, make_request
+from tests.conftest import NOW, make_brief, make_entry, make_request
 
 
 def entry(letter, **changes):
@@ -343,3 +343,24 @@ def test_failed_executive_summary_does_not_lose_the_brief(fake_llm, settings):
     fake_llm.summary_fails = True
     brief = write(fake_llm, settings, make_request([entry("a").id]), [entry("a")], lambda state: None)
     assert brief.executive_summary == [] and brief.sections["what_happened"]
+
+
+@pytest.mark.parametrize(
+    "text, flagged",
+    [
+        ("It began on December 28, 2025.", "December 28, 2025"),
+        ("It began on 28 December 2025.", "28 December 2025"),
+        ("It began in December 2025.", "December 2025"),
+        ("It began on December 28.", None),
+        ("It began in January 2025.", None),
+        ("The trial starts on May 4, 2025.", None),  # the source says so
+    ],
+)
+def test_event_dated_after_its_reports_is_flagged(text, flagged):
+    source = make_brief().sources[0].model_copy(
+        update={"published_on": date(2025, 1, 8), "overview": "It began on December 28. The trial starts on May 4, 2025."}
+    )
+    point = BriefPoint(text=text, cites=[1])
+    check_points({"what_happened": [point]}, [source])
+    late = [p for p in point.problems if "after the cited sources" in p]
+    assert late == ([f"Date is after the cited sources came out: {flagged}"] if flagged else [])

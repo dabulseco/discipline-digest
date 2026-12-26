@@ -26,6 +26,8 @@ COMMON = set(
     "or that the their them these they this those to was were what when where which who why will with".split()
 )
 NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+MONTHS = "January February March April May June July August September October November December".split()
+DATE = re.compile(rf"\b(?:(\d{{1,2}})\s+)?({'|'.join(MONTHS)})\s+(?:(\d{{1,2}}),?\s+)?(\d{{4}})\b")
 MARKS = re.compile(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]")
 
 MENTIONS = re.compile(r"\b(?:entry|entries|sources?)\s+(\d+(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)\d+)*)\b", re.IGNORECASE)
@@ -403,7 +405,23 @@ def _problems(section: str, point: BriefPoint, unknown: list[int], known: dict[i
     missing = [n.rstrip(",") for n in NUMBER.findall(MENTIONS.sub("", point.text)) if _digits(n) not in given]
     if missing:
         problems.append(f"Number not found in the cited sources: {'; '.join(dict.fromkeys(missing))}")
+    if late := _late_dates(point.text, [known[c] for c in point.cites]):
+        problems.append(f"Date is after the cited sources came out: {'; '.join(late)}")
     return problems
+
+
+def _late_dates(text: str, sources: list[BriefSource]) -> list[str]:
+    """Models tend to add a year to a date that has none, and then often the wrong one."""
+    if not all(s.published_on for s in sources):
+        return []
+    newest, said = max(s.published_on for s in sources), "\n".join(map(_everything, sources))
+    late = []
+    for found in DATE.finditer(text):
+        before, month, after, year = found.groups()
+        when = (int(year), MONTHS.index(month) + 1, int(before or after or 1))
+        if when > (newest.year, newest.month, newest.day) and found.group() not in said:
+            late.append(found.group())
+    return late
 
 
 def _everything(source: BriefSource) -> str:
