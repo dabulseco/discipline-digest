@@ -207,6 +207,12 @@ IN_GENERAL = {
     "what happened to whom and when; how the attackers got in; what was taken or disrupted and how many were affected; "
     "the response; the cost; what followed.": "what happened or was found, where and when; who did it; how it was done or "
     "came about; the key figures; the limits; what followed.",
+    "If it gives a date without a year, leave the year out.": "If it gives a date without a year, leave the year out. "
+    'Words such as "this summer" or "next month" count from the day of the report: say "in summer, according to a June 2026 '
+    'report", and never "this summer".',
+    "- learning_standards: which standards or skills relate to the subject, and how.": "- learning_standards: which standards "
+    "or skills relate to the subject, and how. Only if the standard teaches the very thing that an entry reports; a shared "
+    "word or field is not enough.",
     "- what_happened: the events, in order of date.": "- what_happened: the events and discoveries, in order of date.",
     "Then cover the main events with who was affected, what happened and the key figures;": "Then cover the main events and "
     "discoveries with who or what they concern and the key figures;",

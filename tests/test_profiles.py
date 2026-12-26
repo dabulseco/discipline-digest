@@ -102,3 +102,13 @@ def test_wrapped_model_does_everything_else_as_before():
     llm.embed_fails = True
     with pytest.raises(BadModelOutput):
         InSubject(llm, BIOLOGY).embed("e1", ["x"], "query")
+
+
+def test_every_reworded_passage_is_still_in_the_instructions():
+    """Otherwise a change to the cybersecurity wording would quietly reach other subjects."""
+    assert [p for p in prompts.IN_GENERAL if not any(p in system for system in EVERY)] == []
+
+
+def test_other_subjects_get_dates_for_seasons_and_only_close_standards():
+    text = prompts.for_subject(prompts.brief_draft(), BIOLOGY)
+    assert '"this summer"' in text and "teaches the very thing" in text
