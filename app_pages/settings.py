@@ -3,35 +3,45 @@ from pathlib import Path
 import streamlit as st
 from pydantic import ValidationError
 
+from app_pages import disciplines
+from app_pages.disciplines import FOLDER_PROBLEMS
 from cybernews import notes, runner, ui
 from cybernews.llm import CLOUD_LABEL, embedding_models, text_models
 from cybernews.pipeline import COMFORTABLE_CONTEXT
 from cybernews.settings import (
+    FIRST,
     Settings,
     app_dir,
     is_drive_folder_link,
-    load_settings,
     model_problems,
     save_settings,
     suggest_folders,
 )
 from cybernews.store import FolderUnavailable, NewerFormat, NotUsable, Store, collection_id, inspect_folder
 
-FOLDER_PROBLEMS = {
-    "missing": "That folder does not exist. Check the path and that Google Drive is running.",
-    "not_writable": "The app cannot save files in that folder. If it is shared with you, ask for Editor access.",
-    "incomplete": "That folder has part of a collection. If it is still syncing, wait and try again. "
-    "If setting it up was interrupted, empty the folder and try again.",
-    "other_files": "That folder has other files in it. Choose an empty folder, or one that already holds a collection.",
-}
 
-settings = load_settings()
+def has_profile(folder: Path) -> bool:
+    try:
+        return Store.open(folder).profile is not None
+    except (FolderUnavailable, NotUsable, NewerFormat):
+        return False
+
+
+settings = ui.current()
 st.title("Settings")
 missing = ui.setup_missing(settings)
 if missing:
     st.info("**To finish setting up:**\n" + "\n".join(f"- {m}" for m in missing))
 
-st.header("Shared folder")
+st.header(f"This discipline: {ui.plain(settings.name)}")
+with st.container(horizontal=True, vertical_alignment="bottom"):
+    name = " ".join(st.text_input("Name on this computer", settings.name, max_chars=60, width=300).split())
+    if st.button("Save name", disabled=not name):
+        save_settings(settings.model_copy(update={"name": name}))
+        st.rerun()
+    disciplines.remove(settings)
+
+st.subheader("Shared folder")
 st.caption("Everyone who uses the same Google Drive folder shares one collection.")
 link = st.text_input(
     "Google Drive folder link (optional)",
@@ -60,10 +70,19 @@ if suggestions := suggest_folders():
         st.code(str(suggestion), language=None)
 
 if st.button("Use this folder", type="primary"):
-    folder = Path(folder_text.strip().strip("\"'")).expanduser()
+    folder = disciplines.folder_from(folder_text)
     state = inspect_folder(folder) if folder.is_absolute() else "missing"
-    if state in FOLDER_PROBLEMS:
+    if state == "missing" and settings.folder:
+        st.error(
+            f"{FOLDER_PROBLEMS[state]} This box only changes where {ui.plain(settings.name)} is kept. "
+            "For a new collection, use Add a discipline further down."
+        )
+    elif state in FOLDER_PROBLEMS:
         st.error(FOLDER_PROBLEMS[state])
+    elif other := disciplines.overlap(folder, settings.key):
+        st.error(f"That folder is used by {ui.plain(other)}, or one is inside the other. Choose a separate folder.")
+    elif state == "empty" and settings.key != FIRST:
+        st.error("That folder is empty. To start a new collection, use Add a discipline below.")
     elif (
         settings.folder
         and (current := collection_id(settings.folder))
@@ -76,12 +95,19 @@ if st.button("Use this folder", type="primary"):
         )
     else:
         try:
-            Store.create(folder, folder.name) if state == "empty" else Store.open(folder)
+            was_about_something_else = bool(settings.folder and has_profile(settings.folder))
+            opened = Store.create(folder, folder.name) if state == "empty" else Store.open(folder)
         except (FolderUnavailable, NotUsable, NewerFormat) as e:
             st.error(ui.plain(str(e)))
         else:
             valid_link = link if is_drive_folder_link(link) else None
-            save_settings(settings.model_copy(update={"folder": folder, "drive_link": valid_link}))
+            changes = {"folder": folder, "drive_link": valid_link}
+            if not settings.folder or collection_id(settings.folder) != collection_id(folder):
+                if opened.profile:
+                    changes["name"] = opened.name
+                elif was_about_something_else:
+                    changes["name"] = Settings().name
+            save_settings(settings.model_copy(update=changes))
             st.session_state.folder_saved = "created" if state == "empty" else "opened"
             st.rerun()
 
@@ -94,7 +120,7 @@ if settings.folder:
     )
 
 if notes.available():
-    st.header("Notes")
+    st.subheader("Notes")
     with st.form("notes"):
         written = st.text_area(
             "Notes to check, one name per line",
@@ -102,14 +128,12 @@ if notes.available():
             help="The name of a note is its first line. The Add page looks for new links in these notes and never changes them.",
         )
         if st.form_submit_button("Save notes", type="primary"):
-            names: dict[str, str] = {}
-            for name in filter(None, (" ".join(n.split()) for n in written.splitlines())):
-                names.setdefault(name.lower(), name)
-            settings = settings.model_copy(update={"notes": list(names.values())})
+            settings = settings.model_copy(update={"notes": ui.note_names(written)})
             save_settings(settings)
             st.toast("Notes saved.")
 
 st.header("Models")
+st.caption("Used for every discipline.")
 installed = ui.installed_models(settings.ollama_host)
 if installed is None:
     st.error("Ollama is not running. Open the Ollama app, or run `ollama serve`, then choose Check again.")
@@ -186,6 +210,8 @@ else:
                         st.rerun()
                 else:
                     st.error("Choose at least one draft model and a primary model.")
+
+disciplines.add(settings)
 
 if settings.folder:
     try:

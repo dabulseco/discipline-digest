@@ -165,6 +165,13 @@ class BriefSource(BaseModel):
     skills: list[str] = Field(default_factory=list)
 
 
+class Profile(BaseModel):
+    """What a collection is about. One without a profile is about cybersecurity."""
+
+    subject: Annotated[str, AfterValidator(lambda s: " ".join(s.split()))] = Field(min_length=1, max_length=200)
+    category_label: Annotated[str, AfterValidator(lambda s: " ".join(s.split()))] = Field("Category", min_length=1, max_length=50)
+
+
 UNTITLED = "Selected entries"
 
 

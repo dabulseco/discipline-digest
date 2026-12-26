@@ -3,12 +3,11 @@ import streamlit as st
 from app_pages import versions
 from cybernews import ui
 from cybernews.models import Topic
-from cybernews.settings import load_settings
 from cybernews.store import FolderUnavailable, RevisionConflict, TopicNameTaken
 
 st.title("Topics")
 st.caption("Models choose from these topics and may suggest new ones. A suggestion works like any other topic until you decide.")
-store = ui.open_store(load_settings())
+store = ui.open_store(ui.current())
 index = ui.get_index()
 try:
     index.sync(store)

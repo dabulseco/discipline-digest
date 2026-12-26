@@ -10,7 +10,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
@@ -26,7 +26,8 @@ from .jobs import Job, JobQueue
 from .llm import LLM, BadModelOutput, ModelMissing, OllamaLLM, OllamaUnavailable
 from .models import Brief, BriefRequest, Entry, Extraction, Topic
 from .pipeline import MergeFailed, NotEnoughDrafts, SummaryResult, check_passages, date_in_source, summarize
-from .settings import Settings, app_dir, load_settings, model_problems
+from .profiles import for_collection
+from .settings import Settings, app_dir, data_dir, disciplines, load_settings, model_problems
 from .store import FolderUnavailable, NewerFormat, NotUsable, RevisionConflict, Store
 from .urls import canonical_url
 
@@ -43,11 +44,19 @@ STATED = ("title", "publisher", "published_on")  # details that a web page may s
 
 
 @dataclass
-class Tools:
-    """What a job works with, besides the collection."""
+class Work:
+    """One discipline: its collection, its queue, and the models and settings to use."""
 
+    store: Store
+    queue: JobQueue
     llm: LLM
     settings: Settings
+    latest: Callable[[], tuple[LLM, Settings]] | None = None
+    stopped: bool = False  # nothing more can be done for now
+
+    def waits(self) -> bool:
+        """A message means that it cannot start now."""
+        return any(j.state == "waiting" and not j.message for j in self.queue.all())
 
 
 def run_pending(
@@ -57,7 +66,12 @@ def run_pending(
     settings: Settings,
     latest: Callable[[], tuple[LLM, Settings]] | None = None,
 ) -> int:
-    """Process everything that is waiting. Returns the number of new entries.
+    """Process everything that is waiting for one collection. Returns the number of new entries."""
+    return run_all(lambda: [Work(store, queue, llm, settings, latest)])
+
+
+def run_all(find_work: Callable[[], list[Work]]) -> int:
+    """Process everything that is waiting, taking a job from each discipline in turn.
 
     The chosen models can change while there is work, so `latest` is asked for them before each job.
     The collection stays the same, because what is waiting was added to that one.
@@ -65,60 +79,66 @@ def run_pending(
     with runner_lock() as mine:
         if not mine:
             return 0
-        tools = Tools(llm, settings)
         added, more = 0, True
         while more:
-            added += _run_jobs(store, tools, queue, latest)
-            fill_vectors(store, tools.llm, tools.settings)
-            # Anything added in the meantime could not start a runner of its own. A message means it cannot start now.
-            more = any(j.state == "waiting" and not j.message for j in queue.all())
+            # Looked up again each time, because a discipline may have been added in the meantime.
+            work = find_work()
+            for w in work:
+                w.queue.return_interrupted()
+            while active := [w for w in work if not w.stopped]:
+                for w in active:
+                    added += _next_job(w)
+            for w in work:
+                fill_vectors(w.store, w.llm, w.settings)
+            # Anything added in the meantime could not start a runner of its own.
+            more = any(w.waits() for w in find_work())
         return added
 
 
-def _run_jobs(
-    store: Store, tools: Tools, queue: JobQueue, latest: Callable[[], tuple[LLM, Settings]] | None
-) -> int:
-    queue.return_interrupted()
-    added = 0
-    while True:
-        if latest:
-            with suppress(OSError):  # being saved at this moment, so the ones from before are used
-                tools.llm, tools.settings = latest()
-        llm, settings = tools.llm, tools.settings
-        try:
-            problems = model_problems(settings, llm.list_models())
-        except (OllamaUnavailable, BadModelOutput) as e:
-            problems = [str(e)]
-        if problems:
-            queue.explain_waiting(" ".join(problems))
-            return added
-        if not (job := queue.claim_next()):
-            return added
-        try:
-            if job.kind.startswith("reread"):
-                _read_again(job, store, queue, llm, settings)
-            elif job.kind == "group":
-                _group(job, store, queue, llm, settings)
-            elif job.kind == "brief":
-                _write_brief(job, store, queue, llm, settings)
-            else:
-                added += _add_entry(job, store, queue, llm, settings)
-        except (OllamaUnavailable, ModelMissing) as e:
-            queue.set_state(job.id, "waiting")
-            queue.explain_waiting(str(e))
-            return added
-        except EXPECTED as e:
-            log.warning("Job %s needs attention: %s", job.id, type(e).__name__)
-            queue.set_state(job.id, "needs_attention", str(e))
-        except Exception as e:
-            # The error's own message may quote the article, so only its type and location are logged.
-            log.error("Job %s failed: %s\n%s", job.id, type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
-            queue.set_state(job.id, "needs_attention", f"Something unexpected went wrong ({type(e).__name__}).")
+def _next_job(work: Work) -> int:
+    """Do one job. Returns the number of new entries."""
+    if work.latest:
+        with suppress(OSError, KeyError):  # being saved at this moment, so the ones from before are used
+            work.llm, work.settings = work.latest()
+    store, queue, settings = work.store, work.queue, work.settings
+    llm = for_collection(work.llm, store.profile)
+    try:
+        problems = model_problems(settings, llm.list_models())
+    except (OllamaUnavailable, BadModelOutput) as e:
+        problems = [str(e)]
+    if problems:
+        queue.explain_waiting(" ".join(problems))
+        work.stopped = True
+        return 0
+    if not (job := queue.claim_next()):
+        work.stopped = True
+        return 0
+    try:
+        if job.kind.startswith("reread"):
+            _read_again(job, store, queue, llm, settings)
+        elif job.kind == "group":
+            _group(job, store, queue, llm, settings)
+        elif job.kind == "brief":
+            _write_brief(job, store, queue, llm, settings)
+        else:
+            return _add_entry(job, store, queue, llm, settings)
+    except (OllamaUnavailable, ModelMissing) as e:
+        queue.set_state(job.id, "waiting")
+        queue.explain_waiting(str(e))
+        work.stopped = True
+    except EXPECTED as e:
+        log.warning("Job %s needs attention: %s", job.id, type(e).__name__)
+        queue.set_state(job.id, "needs_attention", str(e))
+    except Exception as e:
+        # The error's own message may quote the article, so only its type and location are logged.
+        log.error("Job %s failed: %s\n%s", job.id, type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
+        queue.set_state(job.id, "needs_attention", f"Something unexpected went wrong ({type(e).__name__}).")
+    return 0
 
 
 def fill_vectors(store: Store, llm: LLM, settings: Settings) -> Index:
     """Make every entry findable by meaning. A problem here never holds up anything else."""
-    index, model = Index(app_dir() / "index.sqlite"), settings.embedding_model
+    index, model = Index(data_dir(settings.key) / "index.sqlite"), settings.embedding_model
     try:
         index.sync(store)
         missing = index.missing_vectors(model) if model else []
@@ -352,21 +372,32 @@ def main() -> None:
         filename=logs / "runner.log", encoding="utf-8", level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    queue = JobQueue(app_dir() / "queue.sqlite")
-    llm, settings = _latest()
-    if settings.folder is None:
-        queue.explain_waiting("Choose a shared folder in Settings.")
-        return
-    try:
-        store = Store.open(settings.folder)
-    except (FolderUnavailable, NotUsable, NewerFormat) as e:
-        queue.explain_waiting(str(e), "needs_attention")
-        return
-    log.info("Added %d entries", run_pending(store, queue, llm, settings, _latest))
+    log.info("Added %d entries", run_all(_find_work))
 
 
-def _latest() -> tuple[LLM, Settings]:
-    settings = load_settings()
+def _find_work() -> list[Work]:
+    """Every discipline whose collection can be used now. For the others, what is waiting says why."""
+    found = []
+    for key in [d.key for d in disciplines()]:
+        queue = JobQueue(data_dir(key) / "queue.sqlite")
+        try:
+            llm, settings = _latest(key)
+        except KeyError:  # removed just now
+            continue
+        if settings.folder is None:
+            queue.explain_waiting("Choose a shared folder in Settings.")
+            continue
+        try:
+            store = Store.open(settings.folder)
+        except (FolderUnavailable, NotUsable, NewerFormat) as e:
+            queue.explain_waiting(str(e), "needs_attention")
+            continue
+        found.append(Work(store, queue, llm, settings, partial(_latest, key)))
+    return found
+
+
+def _latest(key: str) -> tuple[LLM, Settings]:
+    settings = load_settings(key)
     return _ollama(settings.ollama_host), settings
 
 

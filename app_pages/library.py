@@ -1,4 +1,5 @@
 import hashlib
+import re
 from collections import Counter
 
 import streamlit as st
@@ -7,7 +8,6 @@ from app_pages import entry as entry_view
 from cybernews import runner, ui
 from cybernews.export import entries_csv, entries_json
 from cybernews.index import Filters, Row
-from cybernews.settings import load_settings
 from cybernews.store import FolderUnavailable
 
 SORTS = {"Newest added": "added", "Newest published": "published", "Best match": "relevance"}
@@ -20,7 +20,7 @@ STATUSES = {
 }
 
 st.title("Library")
-settings = load_settings()
+settings = ui.current()
 store = ui.open_store(settings)
 index = ui.get_index()
 try:
@@ -56,7 +56,7 @@ with st.expander("More filters"):
         for n, (name, label) in enumerate(
             {
                 "sectors": "Sector",
-                "attack_types": "Attack type",
+                "attack_types": ui.category(store.profile),
                 "organizations": "Organization",
                 "publishers": "Publisher",
                 "audience": "Audience",
@@ -148,10 +148,11 @@ if rows:
             "Create brief from these", icon=":material/article:", on_click=choose_for_brief, args=(shown,)
         ):
             st.switch_page("app_pages/briefs.py")
+        file_name = f"{re.sub(r'[^\w-]+', '-', settings.name).strip('-').lower() or 'collection'}-news"
         topic_files = store.resolved_topics()
-        csv, json = lambda: entries_csv(listed(), topic_files), lambda: entries_json(listed(), topic_files)
-        st.download_button("Download CSV", csv, "cybersecurity-news.csv", mime="text/csv", on_click="ignore")
-        st.download_button("Download JSON", json, "cybersecurity-news.json", mime="application/json", on_click="ignore")
+        csv, json = lambda: entries_csv(listed(), topic_files, ui.category(store.profile, plural=True)), lambda: entries_json(listed(), topic_files)
+        st.download_button("Download CSV", csv, f"{file_name}.csv", mime="text/csv", on_click="ignore")
+        st.download_button("Download JSON", json, f"{file_name}.json", mime="application/json", on_click="ignore")
 elif text and related:
     st.info("Nothing has all of these words.")
 elif text or filters != Filters():
