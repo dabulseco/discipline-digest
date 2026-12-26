@@ -340,3 +340,34 @@ def test_link_added_while_preparing_search_is_not_left_waiting(env, monkeypatch)
 
     monkeypatch.setattr(env.llm, "embed", embed)
     assert env.run() == 1 and env.queue.all()[0].state == "done"
+
+
+def test_new_report_is_grouped_with_an_earlier_one(env):
+    env.use_embedding()
+    old = make_entry(title="Old", organizations=["Somebody else"])
+    env.store.save_new(old, "text")
+    env.llm.same_event = {"Old": "yes"}
+    env.queue.add_link("https://example.com/new")
+    assert env.run() == 1
+    assert len({e.incident_id for e in env.store.scan().entries}) == 1 and env.store.load(old.id).incident_id
+
+
+def test_failed_event_check_still_saves_the_entry(env):
+    env.store.save_new(make_entry(), "text")
+    env.llm.event_check_fails = True
+    job = env.queue.add_link("https://example.com/new")
+    assert env.run() == 1 and env.queue.get(job.id).state == "done"
+    assert not any(e.incident_id for e in env.store.scan().entries)
+
+
+def test_older_entries_can_be_checked(env):
+    for x in "abc":
+        env.store.save_new(make_entry(f"2026-12-25-{x * 8}", canonical_url=x, title=x), "text")
+    env.store.save_new(make_entry("2026-12-25-dddddddd", canonical_url="d", title="d", kind="standard"), "text")
+    env.llm.same_event = {"a": "yes"}
+    job = env.queue.add_group()
+    assert env.queue.add_group().id == job.id
+    env.run()
+    grouped = {e.title for e in env.store.scan().entries if e.incident_id}
+    assert env.queue.get(job.id).state == "done" and grouped == {"a", "b", "c"}
+    assert len(env.llm.calls) == 2  # each pair is only asked about once

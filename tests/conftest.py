@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime, timezone
 
 import pytest
@@ -88,6 +89,8 @@ class FakeLLM:
         self.calls: list[tuple[str, str, str]] = []
         self.final = make_extraction()
         self.max_chars: int | None = None
+        self.same_event: dict[str, str] = {}  # what to answer about an entry with this title
+        self.event_check_fails = False
 
     def list_models(self):
         from cybernews.llm import OllamaUnavailable
@@ -104,6 +107,12 @@ class FakeLLM:
         if self.max_chars and len(user) > self.max_chars:
             raise PromptTooLong("too long")
         self.calls.append((model, system, user))
+        if system.startswith(prompts.SAME_EVENT):
+            if self.event_check_fails:
+                raise BadModelOutput("check failed")
+            titles = re.findall(r'<report number="(\d+)">\nTitle: (.*)', user)
+            answers = [{"number": n, "same_event": self.same_event.get(t, "no")} for n, t in titles]
+            return schema.model_validate({"answers": [*answers, {"number": 99, "same_event": "yes"}]})
         if system.startswith(prompts.MERGE):
             if self.merge_fails:
                 raise BadModelOutput("merge failed")

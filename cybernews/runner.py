@@ -16,7 +16,8 @@ from pydantic import TypeAdapter
 from .edits import replace_reading
 from .extract import Extracted, TooLittleText, Unreadable, extract
 from .fetch import FetchError, fetch
-from .index import Index
+from .incidents import file_entry
+from .index import Filters, Index
 from .jobs import Job, JobQueue
 from .llm import LLM, BadModelOutput, OllamaLLM, OllamaUnavailable
 from .models import Entry, Extraction, Topic
@@ -59,6 +60,8 @@ def _run_jobs(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> in
         try:
             if job.kind.startswith("reread"):
                 _read_again(job, store, queue, llm, settings)
+            elif job.kind == "group":
+                _group(job, store, queue, llm, settings)
             else:
                 added += _add_entry(job, store, queue, llm, settings)
         except OllamaUnavailable as e:
@@ -104,9 +107,34 @@ def _add_entry(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Sett
     source = _read(job, queue)
     queue.set_related(job.id, source.related_documents)
     result = _summarize(job, source, store, queue, llm, settings)
-    store.save_new(_entry(job, source, result, store, settings), source.text)
+    entry = _entry(job, source, result, store, settings)
+    store.save_new(entry, source.text)
+    try:
+        file_entry(entry, store, llm, settings, _related(entry, fill_vectors(store, llm, settings), settings))
+    except (OllamaUnavailable, FolderUnavailable, RevisionConflict) as e:  # the entry itself is safe
+        log.warning("Could not check for reports of the same event: %s", type(e).__name__)
     _finish(job, queue)
     return 1
+
+
+def _group(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> None:
+    index = fill_vectors(store, llm, settings)
+    entries = {e.id: e for e in store.scan().entries}
+    news = sorted((e for e in entries.values() if e.kind == "news" and not e.deleted), key=lambda e: e.created_at)
+    ids = [e.id for e in news]
+    for number, id in enumerate(ids):
+        queue.set_state(job.id, "reading", f"Checking {number + 1} of {len(ids)}")
+        # Only against earlier entries, so that no pair is asked about twice.
+        earlier = [entries[i] for i in ids[:number]]
+        if file_entry(entries[id], store, llm, settings, _related(entries[id], index, settings), earlier):
+            entries |= {e.id: e for e in store.scan().entries}
+    _finish(job, queue)
+
+
+def _related(entry: Entry, index: Index, settings: Settings) -> list[str]:
+    if not settings.embedding_model:
+        return []
+    return [r.id for r in index.related_to(entry.id, settings.embedding_model, Filters(kinds=["news"]))]
 
 
 def _read_again(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> None:

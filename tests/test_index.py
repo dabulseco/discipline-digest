@@ -3,6 +3,7 @@ from datetime import date, timedelta
 
 import pytest
 
+from cybernews.incidents import join
 from cybernews.index import Filters, Index
 from cybernews.models import KeyFact, Summary
 from tests.conftest import NOW, make_entry
@@ -287,3 +288,20 @@ def test_only_a_change_in_wording_needs_a_new_vector(three, store):
 def test_vector_of_another_size_is_ignored(three):
     add_vectors(three, "e1", a=[1.0, 0.0], b=[1.0], c=[0.0, 1.0])
     assert letters(three.related([1.0, 0.0], "e1")) == ["a", "c"]
+
+
+def test_joined_events_show_as_one(index, store):
+    a, b = (make_entry(f"2026-12-25-{x * 8}", canonical_url=x, title=x) for x in "ab")
+    for e in (a, b):
+        store.save_new(e, "text")
+    index.sync(store)
+    join(store, a.id, b.id)
+    index.sync(store)
+    rows = index.search()
+    assert rows[0].incident_id == rows[1].incident_id is not None and rows[0].incident_name == "a"
+    old = store.incidents()[0]
+    new = old.model_copy(update={"id": "other", "name": "Renamed"})
+    store.save_incident(new)
+    store.save_incident(old.model_copy(update={"status": "merged", "merged_into": "other", "revision": 2}))
+    index.sync(store)
+    assert {(r.incident_id, r.incident_name) for r in index.search()} == {("other", "Renamed")}

@@ -13,7 +13,7 @@ from .models import Entry, new_id
 from .urls import canonical_url
 
 JobState = Literal["waiting", "reading", "summarizing", "merging", "done", "needs_attention"]
-JobKind = Literal["link", "text", "pdf", "reread_page", "reread_text"]
+JobKind = Literal["link", "text", "pdf", "reread_page", "reread_text", "group"]
 ADDS_ENTRY = ("link", "text", "pdf")
 ACTIVE = ("reading", "summarizing", "merging")
 COLUMNS = "id, entry_id, kind, label, url, payload_path, state, message, related_documents, created_at, updated_at"
@@ -71,6 +71,12 @@ class JobQueue:
             return self.get(row[0])
         kind = "reread_page" if download else "reread_text"
         return self._add(kind, f"Read again: {entry.title}", entry.url, entry_id=entry.id)
+
+    def add_group(self) -> Job:
+        """Look through all entries for reports of the same event."""
+        with self._db() as db:
+            row = db.execute("SELECT id FROM jobs WHERE kind = 'group' AND state != 'done'").fetchone()
+        return self.get(row[0]) if row else self._add("group", "Find reports of the same event", None)
 
     def attach_text(self, id: str, text: str) -> None:
         """Use pasted text in place of a page that could not be read."""

@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from .models import Entry
 from .store import FolderUnavailable, Problem, Store
 
-SCHEMA = 3
+SCHEMA = 4
 Status = Literal["active", "deleted", "failed_draft", "passage_missing", "duplicate"]
 LISTS = ("sectors", "attack_types", "organizations", "audience", "grade_levels")
 
@@ -49,6 +49,8 @@ class Row(BaseModel):
     passage_missing: bool
     deleted: bool
     incident_id: str | None
+    incident_name: str | None
+    suggestions: list[str]  # entries that may report the same event
 
 
 class _Record(BaseModel):
@@ -98,7 +100,7 @@ class Index:
                 return [Problem(Path(p), kind, detail) for p, kind, detail in json.loads(saved["problems"])]
 
         result = store.scan()
-        topics = store.resolved_topics()
+        topics, incidents = store.resolved_topics(), store.resolved_incidents()
         entries = sorted(result.entries, key=lambda e: (e.created_at, e.id))
         originals: dict[str, str] = {}
         complete = not any(p.kind == "unreadable" for p in result.problems)  # otherwise try again next time
@@ -111,7 +113,7 @@ class Index:
             for position, entry in enumerate(entries):
                 canonical = None if entry.deleted else entry.canonical_url
                 original = originals.setdefault(canonical, entry.id) if canonical else entry.id
-                record = _record(entry, None if original == entry.id else original, topics)
+                record = _record(entry, None if original == entry.id else original, topics, incidents)
                 version = f"{store.path}:{entry.revision}:{entry.updated_at.isoformat()}"
                 if versions.get(entry.id) != version:
                     try:
@@ -194,6 +196,15 @@ class Index:
         scores = matrix @ wanted / np.where(lengths == 0, 1, lengths)
         return [usable[i][0] for i in np.argsort(-scores, kind="stable")[:limit]]
 
+    def related_to(self, id: str, model: str, filters: Filters = Filters(), limit: int = 5) -> list[Row]:
+        """The entries closest in meaning to one that is already in the index."""
+        with self._db() as db:
+            own = db.execute("SELECT data FROM vectors WHERE id = ? AND model = ?", (id, model)).fetchone()
+        if own is None:
+            return []
+        rows = self.related(np.frombuffer(own[0], "<f4").tolist(), model, filters, limit + 1)
+        return [r for r in rows if r.id != id][:limit]
+
     def has_url(self, canonical: str) -> bool:
         with self._db() as db:
             return db.execute("SELECT 1 FROM entries WHERE canonical = ?", (canonical,)).fetchone() is not None
@@ -239,7 +250,8 @@ class Index:
             db.close()
 
 
-def _record(entry: Entry, duplicate_of: str | None, topics: dict) -> _Record:
+def _record(entry: Entry, duplicate_of: str | None, topics: dict, incidents: dict) -> _Record:
+    incident = incidents.get(entry.incident_id)
     current = {t.id: t.name for id in entry.topic_ids if (t := topics.get(id))}
     row = Row(
         id=entry.id,
@@ -253,7 +265,9 @@ def _record(entry: Entry, duplicate_of: str | None, topics: dict) -> _Record:
         has_failed_draft=any(d.status == "failed" for d in entry.drafts),
         passage_missing=any(not f.passage_found for f in entry.summary.key_facts),
         deleted=entry.deleted,
-        incident_id=entry.incident_id,
+        incident_id=incident.id if incident else entry.incident_id,
+        incident_name=incident.name if incident else None,
+        suggestions=entry.incident_suggestions,
     )
     return _Record(row=row, topic_ids=list(current), lists={name: getattr(entry, name) for name in LISTS})
 

@@ -7,13 +7,14 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeVar
 
 from pydantic import ValidationError
 
-from .models import FORMAT_VERSION, Entry, Topic, new_id
+from .models import FORMAT_VERSION, Entry, Incident, Topic, new_id
 
 FolderState = Literal["missing", "not_writable", "empty", "collection", "other_files"]
+Shared = TypeVar("Shared", Topic, Incident)
 SUBFOLDERS = ("items", "sources", "topics", "incidents", "briefs")
 SYSTEM_FILES = {".ds_store", "desktop.ini", "thumbs.db", "icon\r", ".localized"}
 STARTER_TOPICS = {
@@ -167,16 +168,7 @@ class Store:
     # Topics
 
     def topics(self) -> list[Topic]:
-        self._require_folder()
-        best: dict[str, Topic] = {}
-        for path in (self.path / "topics").glob("*.json"):
-            try:
-                topic = Topic.model_validate_json(path.read_text(encoding="utf-8"))
-            except (OSError, ValidationError, UnicodeDecodeError):
-                continue
-            if topic.id not in best or _newest(topic) > _newest(best[topic.id]):
-                best[topic.id] = topic
-        return sorted(best.values(), key=lambda t: t.name.lower())
+        return self._read_all("topics", Topic)
 
     def save_topic(self, topic: Topic) -> None:
         self._write(self.path / "topics" / f"{topic.id}.json", topic.model_dump_json(indent=2))
@@ -235,28 +227,44 @@ class Store:
 
     def resolved_topics(self) -> dict[str, Topic]:
         """Every topic id, with the topic it now stands for."""
-        topics = {t.id: t for t in self.topics()}
-        resolved = {}
-        for id, topic in topics.items():
-            seen = {id}
-            while topic.merged_into in topics and topic.merged_into not in seen:
-                topic = topics[topic.merged_into]
-                seen.add(topic.id)
-            resolved[id] = topic
-        return resolved
+        return _resolved(self.topics())
+
+    # Incidents
+
+    def incidents(self) -> list[Incident]:
+        return self._read_all("incidents", Incident)
+
+    def save_incident(self, incident: Incident) -> None:
+        self._write(self.path / "incidents" / f"{incident.id}.json", incident.model_dump_json(indent=2))
+
+    def resolved_incidents(self) -> dict[str, Incident]:
+        return _resolved(self.incidents())
 
     def fingerprint(self) -> str:
-        """Changes whenever an entry or topic file does."""
+        """Changes whenever an entry, topic or incident file does."""
         self._require_folder()
         files = [
             (p.parent.name, p.name, s.st_mtime_ns, s.st_size)
-            for folder in ("items", "topics")
+            for folder in ("items", "topics", "incidents")
             for p in (self.path / folder).glob("*.json")
             if (s := _stat(p))
         ]
         return f"{self.path}:{hashlib.sha256(repr(sorted(files)).encode()).hexdigest()}"
 
     # Files
+
+    def _read_all(self, folder: str, shape: type[Shared]) -> list[Shared]:
+        """The newest copy of each record, by name. Files that are still syncing are left out."""
+        self._require_folder()
+        best: dict[str, Shared] = {}
+        for path in (self.path / folder).glob("*.json"):
+            try:
+                record = shape.model_validate_json(path.read_text(encoding="utf-8"))
+            except (OSError, ValidationError, UnicodeDecodeError):
+                continue
+            if record.id not in best or _newest(record) > _newest(best[record.id]):
+                best[record.id] = record
+        return sorted(best.values(), key=lambda r: r.name.lower())
 
     def _write_entry(self, entry: Entry) -> None:
         self._write(self.path / "items" / f"{entry.id}.json", entry.model_dump_json(indent=2))
@@ -282,6 +290,19 @@ def _read_entry(path: Path) -> Entry | None:
         return None
 
 
+def _resolved(records: list[Shared]) -> dict[str, Shared]:
+    """Follow each merged record to the one that it became part of."""
+    known = {r.id: r for r in records}
+    resolved = {}
+    for id, record in known.items():
+        seen = {id}
+        while record.merged_into in known and record.merged_into not in seen:
+            record = known[record.merged_into]
+            seen.add(record.id)
+        resolved[id] = record
+    return resolved
+
+
 def _starter_id(name: str) -> str:
     """The same on every machine, in case two people set up one folder before it has synced."""
     return "starter-" + name.lower().replace(" ", "-")
@@ -294,7 +315,7 @@ def _stat(path: Path) -> os.stat_result | None:
         return None
 
 
-def _newest(record: Entry | Topic) -> tuple[int, datetime]:
+def _newest(record: Entry | Topic | Incident) -> tuple[int, datetime]:
     return record.revision, record.updated_at
 
 

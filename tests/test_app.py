@@ -1,3 +1,4 @@
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -5,6 +6,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from cybernews import runner, ui
+from cybernews.incidents import join
 from cybernews.models import KeyFact, Summary
 from cybernews.settings import Settings, load_settings, save_settings
 from tests.conftest import FakeLLM, make_entry
@@ -339,8 +341,6 @@ def test_deleted_entries_can_be_found_and_restored(ready, sample_entry):
 
 
 def test_dates_can_be_chosen(ready):
-    from datetime import date
-
     ready.save_new(make_entry("2026-12-25-aaaaaaaa", title="Old", published_on=date(2025, 3, 1)), "text")
     ready.save_new(make_entry("2026-12-25-bbbbbbbb", title="New", canonical_url="https://example.com/b"), "text")
     at = open_page(LIBRARY)
@@ -535,3 +535,54 @@ def test_embedding_model_can_be_chosen(ready, app_env):
 def test_missing_embedding_model_is_pointed_out(ready):
     save_settings(load_settings().model_copy(update={"embedding_model": "gone"}))
     assert "gone is not installed" in words(open_page("app_pages/settings.py"))
+
+
+@pytest.fixture
+def reports(ready):
+    entries = [
+        make_entry(f"2026-12-25-{x * 8}", canonical_url=x, title=f"Report {x}", published_on=date(2026, 12, n))
+        for n, x in enumerate("abc", 1)
+    ]
+    for e in entries:
+        ready.save_new(e, "text")
+    return entries
+
+
+def test_library_can_group_by_event(ready, reports, app_env):
+    a, b, c = reports
+    join(ready, a.id, b.id)
+    at = open_page(LIBRARY)
+    field(at.toggle, "Group by event").set_value(True).run()
+    table = at.dataframe[0].value
+    assert sorted(zip(table["Title"], table["Sources"])) == [("Report a", 2), ("Report c", 1)]
+    button(at, "Check older entries").click().run()
+    assert [j.kind for j in ui.get_queue().all()] == ["group"] and app_env.started
+
+
+def test_entry_page_lists_reports_of_the_same_event(ready, reports):
+    a, b, c = reports
+    join(ready, a.id, b.id)
+    at = open_page(LIBRARY, entry=a.id)
+    button(at, "Report b").click().run()
+    assert "Report b" in at.header[0].value
+    button(at, "Not part of this event").click().run()
+    assert not at.exception and ready.load(b.id).incident_id is None
+
+
+@pytest.mark.parametrize("choice,together", [("Same event", True), ("Different event", False)])
+def test_suggestion_can_be_decided_from_either_entry(ready, reports, choice, together):
+    a, b, c = reports
+    ready.update(b.model_copy(update={"incident_suggestions": [a.id]}))
+    at = open_page(LIBRARY, entry=a.id)
+    assert "may be about the same event" in words(at)
+    button(at, choice).click().run()
+    assert not at.exception and bool(ready.load(a.id).incident_id) == together
+    assert ready.load(b.id).incident_suggestions == [] and "may be about" not in words(at)
+
+
+def test_reports_can_be_joined_by_hand(ready, reports):
+    a, b, c = reports
+    at = open_page(LIBRARY, entry=a.id)
+    field(at.selectbox, "Report of the same event").select(c.id).run()
+    button(at, "Join").click().run()
+    assert ready.load(a.id).incident_id == ready.load(c.id).incident_id is not None

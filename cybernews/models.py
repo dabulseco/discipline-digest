@@ -127,6 +127,17 @@ class Entry(BaseModel):
     edited_fields: list[str] = Field(default_factory=list)
 
 
+class Incident(BaseModel):
+    """One real-world event that several entries report."""
+
+    id: str
+    name: str
+    status: Literal["active", "merged"] = "active"
+    merged_into: str | None = None
+    revision: int = 1
+    updated_at: Moment
+
+
 class Topic(BaseModel):
     id: str
     name: str

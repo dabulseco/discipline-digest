@@ -77,8 +77,8 @@ def _draft(llm: LLM, model: ModelInfo, source: str, topics: list[Topic]) -> Draf
 
 
 def _read_all(llm: LLM, model: ModelInfo, source: str, topics: list[Topic]) -> Extraction:
-    num_ctx, room = _limits(model)
-    parts = split_text(_unwrap(source), room)
+    num_ctx, room = limits(model)
+    parts = split_text(unwrap(source), room)
     notes = []
     number = 0
     while number < len(parts):
@@ -94,7 +94,7 @@ def _read_all(llm: LLM, model: ModelInfo, source: str, topics: list[Topic]) -> E
     system = prompts.combine_system(topics)
     while len(notes) > 1:
         notes = [
-            _shrinking(room, lambda r: llm.chat_json(model.name, system, _notes(group, r), Extraction, num_ctx))
+            shrinking(room, lambda r: llm.chat_json(model.name, system, _notes(group, r), Extraction, num_ctx))
             if len(group) > 1
             else group[0]
             for group in _groups(notes, room)
@@ -103,19 +103,19 @@ def _read_all(llm: LLM, model: ModelInfo, source: str, topics: list[Topic]) -> E
 
 
 def _merge(llm: LLM, model: ModelInfo, source: str, drafts: list[Draft], topics: list[Topic]) -> Extraction:
-    num_ctx, room = _limits(model)
+    num_ctx, room = limits(model)
 
     def attempt(room: int) -> Extraction:
         # The drafts come first; excerpts from the source fill whatever room is left.
         notes = _notes([d.output for d in drafts], room - 200)
-        excerpts = _unwrap(_excerpts(source, drafts, room - len(notes) - 100))
+        excerpts = unwrap(_excerpts(source, drafts, room - len(notes) - 100))
         user = f"{notes}\n<source>\n{excerpts}\n</source>"
         return llm.chat_json(model.name, prompts.merge_system(topics), user, Extraction, num_ctx)
 
-    return _shrinking(room, attempt)
+    return shrinking(room, attempt)
 
 
-def _shrinking(room: int, attempt: Callable[[int], Extraction]) -> Extraction:
+def shrinking(room: int, attempt: Callable[[int], Extraction]) -> Extraction:
     """Try again with less text for as long as it does not fit."""
     while True:
         try:
@@ -126,7 +126,7 @@ def _shrinking(room: int, attempt: Callable[[int], Extraction]) -> Extraction:
             room //= 2
 
 
-def _limits(model: ModelInfo) -> tuple[int, int]:
+def limits(model: ModelInfo) -> tuple[int, int]:
     num_ctx = min(model.context_length or 8192, MAX_CONTEXT)
     return num_ctx, max(num_ctx - RESERVED_TOKENS, num_ctx // 2) * CHARS_PER_TOKEN - 200
 
@@ -145,7 +145,7 @@ def _groups(notes: list[Extraction], room: int) -> list[list[Extraction]]:
 def _notes(outputs: list[Extraction], room: int) -> str:
     each = room // len(outputs) - 50
     return "\n".join(
-        f'<notes number="{n}">\n{_unwrap(_as_json(_shorten(o, each)))}\n</notes>' for n, o in enumerate(outputs, 1)
+        f'<notes number="{n}">\n{unwrap(_as_json(_shorten(o, each)))}\n</notes>' for n, o in enumerate(outputs, 1)
     )
 
 
@@ -242,9 +242,9 @@ def _plain(text: str) -> str:
     return text.strip(".,;:\u2026")
 
 
-def _unwrap(text: str) -> str:
+def unwrap(text: str) -> str:
     """Stop a source from closing the tags it is wrapped in."""
-    return re.sub(r"<(\s*/?\s*(?:source|notes)\b)", r"(\1", text, flags=re.IGNORECASE)
+    return re.sub(r"<(\s*/?\s*(?:source|notes|new|reports?|events?|entry)\b)", r"(\1", text, flags=re.IGNORECASE)
 
 
 def _now() -> datetime:

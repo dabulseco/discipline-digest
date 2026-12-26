@@ -7,7 +7,8 @@ import streamlit as st
 from cybernews import runner, ui
 from cybernews.edits import apply_edits, differences, get
 from cybernews.export import topic_names
-from cybernews.index import Index
+from cybernews.incidents import dismiss, join, split
+from cybernews.index import Index, Row
 from cybernews.models import KINDS, Entry, Extraction, KeyFact, Summary
 from cybernews.store import FolderUnavailable, NewerFormat, RevisionConflict, Store
 
@@ -66,6 +67,8 @@ def show(entry: Entry, store: Store, index: Index) -> None:
             show_form(editing, store, index)
         return
     show_details(entry, store)
+    if not entry.deleted:
+        show_event(entry, store, index)
 
 
 def show_details(entry: Entry, store: Store) -> None:
@@ -113,6 +116,55 @@ def show_details(entry: Entry, store: Store) -> None:
                     show_labels(draft.output)
                 else:
                     st.warning(ui.plain(draft.error or "This draft failed."))
+
+
+def show_event(entry: Entry, store: Store, index: Index) -> None:
+    rows = {r.id: r for r in index.search() if r.id != entry.id}
+    own = {entry.incident_id, getattr(store.resolved_incidents().get(entry.incident_id), "id", None)} - {None}
+    same = [r for r in rows.values() if r.incident_id in own]
+    # A suggestion is stored with one of the two entries, but shown on both.
+    maybe = [r for r in rows.values() if r not in same and (r.id in entry.incident_suggestions or entry.id in r.suggestions)]
+    st.subheader("Reports of the same event")
+    for row in same:
+        st.button(describe(row), key=f"open_{row.id}", type="tertiary", on_click=open_entry, args=(row.id,))
+    with st.container(horizontal=True):
+        if entry.incident_id:
+            st.button("Not part of this event", on_click=attempt, args=(split, store, entry.id))
+        with st.popover("Add a report"):
+            others = [i for i in rows if rows[i] not in same]
+            chosen = st.selectbox(
+                "Report of the same event",
+                others,
+                None,
+                format_func=lambda i: describe(rows[i]),
+                placeholder="Choose an entry",
+                key=f"join_{entry.id}",
+            )
+            st.button("Join", disabled=chosen is None, on_click=attempt, args=(join, store, entry.id, chosen))
+    for row in maybe:
+        with st.container(border=True):
+            st.markdown("This may be about the same event:")
+            st.button(describe(row), key=f"open_{row.id}", type="tertiary", on_click=open_entry, args=(row.id,))
+            with st.container(horizontal=True):
+                pair = (store, entry.id, row.id)
+                st.button("Same event", key=f"same_{row.id}", on_click=attempt, args=(join, *pair))
+                st.button("Different event", key=f"different_{row.id}", on_click=attempt, args=(dismiss, *pair))
+
+
+def describe(row: Row) -> str:
+    details = " | ".join(str(x) for x in (row.publisher, row.published_on) if x)
+    return ui.plain(f"{row.title} ({details})" if details else row.title)
+
+
+def open_entry(id: str) -> None:
+    st.query_params["entry"] = id
+
+
+def attempt(action, *args) -> None:
+    try:
+        action(*args)
+    except (FolderUnavailable, NewerFormat, RevisionConflict, KeyError) as e:
+        st.session_state.entry_error = str(e)
 
 
 def read_again(entry: Entry, download: bool) -> None:

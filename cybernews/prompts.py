@@ -28,6 +28,16 @@ DRAFT = "You read sources for a cybersecurity knowledge base used by teachers an
 COMBINE = "You combine notes on consecutive parts of one long source into a single set of notes."
 MERGE = "You are the editor. Several assistants read the same source separately. Combine their notes into one record."
 
+SAME_EVENT = f"""You check whether news reports are about the same real-world event.
+{SAFETY}
+
+You get one new report and several numbered earlier reports. For each number, answer same_event:
+- "yes" only if both describe the same incident: the same victim or victims, attacked at the same time.
+- "no" if they describe different incidents. The same kind of attack, the same attacker, the same method or the \
+same sector does not make it the same event. A later, separate attack on the same victim is a different event.
+- "unsure" if the reports do not say enough to tell.
+A follow-up on the same incident, such as an investigation or a lawsuit about it, is the same event."""
+
 
 def _topics(topics: list[Topic]) -> str:
     names = "; ".join(t.name for t in topics) or "(none yet)"

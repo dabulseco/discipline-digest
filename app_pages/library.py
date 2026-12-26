@@ -1,4 +1,5 @@
 import hashlib
+from collections import Counter
 from datetime import date, timedelta
 
 import streamlit as st
@@ -88,7 +89,15 @@ if deleted := st.session_state.pop("just_deleted", None):
         st.button("Undo", on_click=entry_view.set_deleted, args=(store, deleted, False))
 
 
-def show_table(rows: list[Row]) -> None:
+def by_event(rows: list[Row]) -> list[Row]:
+    """One row for each event, showing the newest of its reports."""
+    first: dict[str, Row] = {}
+    for row in rows:
+        first.setdefault(row.incident_id or row.id, row)
+    return [r.model_copy(update={"title": r.incident_name or r.title}) for r in first.values()]
+
+
+def show_table(rows: list[Row], sources: Counter | None = None) -> None:
     def note(row: Row) -> str:
         notes = ["Same link as another entry"] if row.duplicate_of else []
         return "; ".join(notes + (["A draft failed"] if row.has_failed_draft else []))
@@ -99,7 +108,7 @@ def show_table(rows: list[Row]) -> None:
             "Title": r.title,
             "Kind": r.kind.capitalize(),
             "Topics": ", ".join(r.topics),
-            "Publisher": r.publisher or "",
+            **({"Sources": sources[r.incident_id] or 1} if sources is not None else {"Publisher": r.publisher or ""}),
             "Note": note(r),
         }
         for r in rows
@@ -119,7 +128,15 @@ def show_table(rows: list[Row]) -> None:
 
 if rows:
     st.caption(f"{len(rows)} found. Tick a row to open it.")
-    show_table(rows)
+    if st.toggle("Group by event", help="Shows several reports of one event as one row."):
+        sources = Counter(r.incident_id for r in index.search() if r.incident_id)
+        show_table(by_event(rows), sources)
+        if st.button("Check older entries for shared events"):
+            ui.get_queue().add_group()
+            runner.start_in_background()
+            st.toast("Checking. The Add page shows progress.")
+    else:
+        show_table(rows)
     with st.container(horizontal=True):
         topic_files = store.resolved_topics()
         csv, json = lambda: entries_csv(listed(), topic_files), lambda: entries_json(listed(), topic_files)
