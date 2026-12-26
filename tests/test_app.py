@@ -939,3 +939,25 @@ def test_entry_added_while_choosing_counts_as_new_later(ready, on_topic):
     now = datetime.now(timezone.utc)
     button(at, "Write brief").click().run()
     assert queued()[0].asked_at < now
+
+
+@pytest.mark.parametrize("page", ["app_pages/library.py", "app_pages/topics.py", "app_pages/settings.py"])
+def test_every_page_shows_a_turning_icon_while_something_is_read(ready, page):
+    queue = ui.get_queue()
+    queue.add_text("The article. " * 9), queue.add_text("Another")
+    queue.set_state(queue.claim_next().id, "summarizing")
+    at = open_page("streamlit_app.py")
+    with runner.runner_lock():
+        at.switch_page(page).run()
+        assert not at.exception
+        [status] = at.status
+        assert status.state == "running" and "Writing drafts: The article" in status.label and "1 more waiting" in status.label
+    at.run()
+    assert not at.status  # the runner stopped, so nothing is happening
+
+
+def test_turning_icon_covers_work_that_is_not_in_the_queue(ready):
+    with runner.runner_lock():
+        [status] = open_page("streamlit_app.py").status
+    assert "Preparing" in status.label
+    assert not open_page("streamlit_app.py").status

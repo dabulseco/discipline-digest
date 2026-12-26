@@ -2,6 +2,7 @@
 
 import streamlit as st
 
+from app_pages import working
 from cybernews import ui
 from cybernews.settings import load_settings
 
@@ -18,4 +19,5 @@ page = st.navigation(
     ],
     position="top",
 )
+working.show()
 page.run()

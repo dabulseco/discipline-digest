@@ -60,7 +60,7 @@ def installed_models(host: str) -> list[ModelInfo] | None:
         return None
 
 
-@st.cache_data(ttl=3600, max_entries=200, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=200, show_spinner="Searching by meaning...")
 def query_vector(host: str, model: str, text: str) -> list[float]:
     return get_llm(host).embed(model, [text], "query")[0]
 
