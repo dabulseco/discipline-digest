@@ -36,7 +36,8 @@ class KeyFact(Tidy):
 
 class Summary(Tidy):
     overview: str
-    key_facts: list[KeyFact] = Field(default_factory=list)
+    # Asked of models, not enforced: some drafts otherwise stop after a single fact.
+    key_facts: list[KeyFact] = Field(default_factory=list, json_schema_extra={"minItems": 3})
     lessons: list[str] = Field(default_factory=list)
     disagreements: list[str] = Field(default_factory=list)
 

@@ -37,3 +37,9 @@ def test_sloppy_model_answers_are_tidied():
 
 def test_models_are_not_asked_to_judge_themselves():
     assert "passage_found" not in str(Extraction.model_json_schema())
+
+
+def test_models_are_asked_for_several_facts_but_fewer_are_accepted():
+    facts = Extraction.model_json_schema()["$defs"]["Summary"]["properties"]["key_facts"]
+    assert facts["minItems"] == 3
+    assert Extraction(title="T", kind="news", summary={"overview": "o"}).summary.key_facts == []

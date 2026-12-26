@@ -15,7 +15,9 @@ AI_NOTICE = "Summaries are written by AI and can be wrong, even when all three m
 
 def plain(text: str) -> str:
     """Show text from the web exactly as written, with no links, images or formatting."""
-    return re.sub(r"([\\`*_{}\[\]()#+\-.!|$~:<>])", r"\\\1", " ".join(text.split()))
+    text = re.sub(r"([\\`*_{}\[\]()#+\-.!|$~:<>])", r"\\\1", " ".join(text.split()))
+    # An invisible character stops addresses, which may be malicious, from turning into links.
+    return re.sub(r"(?i)(:(?=\\?/\\?/)|www(?=\\\.))", "\\1\u2060", text)
 
 
 def get_llm(host: str) -> OllamaLLM:

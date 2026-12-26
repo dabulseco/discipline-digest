@@ -5,3 +5,7 @@ maxUploadSize = 50
 
 [browser]
 gatherUsageStats = false
+
+[client]
+# Hides the Deploy button and developer options.
+toolbarMode = "minimal"

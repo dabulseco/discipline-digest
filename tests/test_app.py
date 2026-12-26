@@ -196,3 +196,18 @@ def test_empty_library_says_what_to_do(ready):
 def test_unavailable_folder_is_explained(ready):
     ready.path.rename(ready.path.with_name("gone"))
     assert "not available" in words(open_page("app_pages/library.py"))
+
+
+@pytest.mark.parametrize("text", ["see https://bad.example.com/x now", "www.bad.example.com"])
+def test_addresses_in_web_text_are_not_clickable(text):
+    shown = ui.plain(text)
+    assert "://" not in shown.replace("\\", "") and "www." not in shown.replace("\\", "")
+    assert shown.replace("\\", "").replace("\u2060", "") == text
+
+
+def test_current_job_is_listed_first(ready):
+    queue = ui.get_queue()
+    first, second = queue.add_link("https://example.com/1"), queue.add_link("https://example.com/2")
+    queue.set_state(first.id, "reading")
+    shown = words(open_page("app_pages/add.py"))
+    assert shown.index(ui.plain(first.label)) < shown.index(ui.plain(second.label))

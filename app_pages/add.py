@@ -129,7 +129,7 @@ def progress() -> None:
     st.header("Progress")
     if any(j.state == "waiting" for j in jobs) and not runner.is_running():
         st.button("Process now", icon=":material/play_arrow:", on_click=runner.start_in_background)
-    unfinished = [j for j in jobs if j.state != "done"]
+    unfinished = [j for j in reversed(jobs) if j.state != "done"]
     for job in [*unfinished, *[j for j in jobs if j.state == "done"][:10]]:
         show(job)
 
