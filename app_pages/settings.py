@@ -3,7 +3,7 @@ from pathlib import Path
 import streamlit as st
 from pydantic import ValidationError
 
-from cybernews import runner, ui
+from cybernews import notes, runner, ui
 from cybernews.llm import CLOUD_LABEL, embedding_models, text_models
 from cybernews.pipeline import COMFORTABLE_CONTEXT
 from cybernews.settings import (
@@ -92,6 +92,22 @@ if settings.folder:
         "Using Google Drive? Open the folder at drive.google.com and make sure `collection.json` is there. "
         "The app cannot check this for you."
     )
+
+if notes.available():
+    st.header("Notes")
+    with st.form("notes"):
+        written = st.text_area(
+            "Notes to check, one name per line",
+            "\n".join(settings.notes),
+            help="The name of a note is its first line. The Add page looks for new links in these notes and never changes them.",
+        )
+        if st.form_submit_button("Save notes", type="primary"):
+            names: dict[str, str] = {}
+            for name in filter(None, (" ".join(n.split()) for n in written.splitlines())):
+                names.setdefault(name.lower(), name)
+            settings = settings.model_copy(update={"notes": list(names.values())})
+            save_settings(settings)
+            st.toast("Notes saved.")
 
 st.header("Models")
 installed = ui.installed_models(settings.ollama_host)

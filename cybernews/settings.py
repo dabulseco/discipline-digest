@@ -21,6 +21,7 @@ class Settings(BaseModel):
     embedding_model: str | None = None  # without one, search uses words only
     run_together: bool = False
     ollama_host: str = DEFAULT_HOST
+    notes: list[str] = Field(default_factory=lambda: ["CyberNews"])  # names of notes to look for links in, on a Mac
 
     @field_validator("draft_models")
     @classmethod

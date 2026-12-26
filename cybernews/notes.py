@@ -1,4 +1,4 @@
-"""Links kept in a note of the Notes app. Only on a Mac, and nothing in Notes is ever changed."""
+"""Links kept in notes of the Notes app. Only on a Mac, and nothing in Notes is ever changed."""
 
 import json
 import re
@@ -9,12 +9,11 @@ from html import unescape
 
 from .urls import canonical_url, is_link
 
-NOTE = "CyberNews"
 SECONDS = 60  # the first time, macOS asks the user for permission
 SCRIPT = """
 function run(argv) {
-  const found = Application("Notes").notes.whose({name: argv[0]})();
-  return JSON.stringify(found.map(n => {
+  const all = Application("Notes").notes;
+  const read = n => {
     if (n.passwordProtected()) return {locked: true};
     const links = n.attachments().map(a => {
       let url = null, title = null;
@@ -22,13 +21,14 @@ function run(argv) {
       return {url: url, title: title};
     });
     return {body: n.body(), links: links};
-  }));
+  };
+  return JSON.stringify(JSON.parse(argv[0]).map(name => all.whose({name: name})().map(read)));
 }
 """
 
 
 class NotesProblem(Exception):
-    """The note cannot be read, with what the user can do about it."""
+    """Notes cannot be read, with what the user can do about it."""
 
 
 @dataclass(frozen=True)
@@ -41,9 +41,11 @@ def available() -> bool:
     return sys.platform == "darwin"
 
 
-def read_links() -> list[NoteLink]:
-    """Every web link in the note, once."""
-    command = ["osascript", "-l", "JavaScript", "-e", SCRIPT, NOTE]
+def read_links(names: list[str]) -> tuple[list[NoteLink], list[str]]:
+    """Every web link in the notes with these names, once, and what is wrong with any of the notes."""
+    if not names:
+        return [], []
+    command = ["osascript", "-l", "JavaScript", "-e", SCRIPT, json.dumps(names)]
     try:
         done = subprocess.run(command, capture_output=True, text=True, timeout=SECONDS)
     except subprocess.TimeoutExpired as e:
@@ -58,19 +60,21 @@ def read_links() -> list[NoteLink]:
             raise ValueError
         found = json.loads(done.stdout)
     except ValueError as e:
-        raise NotesProblem("The note could not be read. Open the Notes app, then try again.") from e
-    if not found:
-        raise NotesProblem(f"There is no note called {NOTE} in the Notes app on this Mac.")
-    readable = [n for n in found if not n.get("locked")]
-    if not readable:
-        raise NotesProblem(f"The note {NOTE} is locked. Unlock it in Notes, then try again.")
+        raise NotesProblem("The notes could not be read. Open the Notes app, then try again.") from e
+    problems, readable = [], []
+    for name, same_name in zip(names, found):
+        if not same_name:
+            problems.append(f"There is no note called {name} in the Notes app on this Mac.")
+        if any(n.get("locked") for n in same_name):
+            problems.append(f"The note {name} is locked. Unlock it in Notes, then try again.")
+        readable += [n for n in same_name if not n.get("locked")]
     links = [NoteLink(card["url"], card["title"]) for n in readable for card in n["links"] if card["url"]]
     links += [NoteLink(url, None) for n in readable for url in _addresses(n["body"])]
     unique: dict[str, NoteLink] = {}
     for link in links:
         if is_link(link.url):
             unique.setdefault(canonical_url(link.url), link)
-    return list(unique.values())
+    return list(unique.values()), problems
 
 
 def _addresses(body: str) -> list[str]:
