@@ -72,7 +72,12 @@ if suggestions := suggest_folders():
 if st.button("Use this folder", type="primary"):
     folder = disciplines.folder_from(folder_text)
     state = inspect_folder(folder) if folder.is_absolute() else "missing"
-    if state in FOLDER_PROBLEMS:
+    if state == "missing" and settings.folder:
+        st.error(
+            f"{FOLDER_PROBLEMS[state]} This box only changes where {ui.plain(settings.name)} is kept. "
+            "For a new collection, use Add a discipline further down."
+        )
+    elif state in FOLDER_PROBLEMS:
         st.error(FOLDER_PROBLEMS[state])
     elif other := disciplines.overlap(folder, settings.key):
         st.error(f"That folder is used by {ui.plain(other)}, or one is inside the other. Choose a separate folder.")

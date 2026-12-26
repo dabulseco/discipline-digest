@@ -209,3 +209,29 @@ def test_name_follows_a_switch_back_to_cybersecurity(tmp_path, app_env):  # noqa
         field(at.text_input, "Folder on this computer").input(str(tmp_path / name))
         button(at, "Use this folder").click().run()
     assert load_settings().name == "Cybersecurity"
+
+
+def test_steps_show_where_the_folder_would_go(ready):  # noqa: F811
+    text = words(open_page(SETTINGS))
+    assert "1. " in text and str(ready.path.parent) in text and "Suggest topics" in text
+
+
+def test_a_name_alone_means_a_folder_next_to_the_present_one(ready):  # noqa: F811
+    at = open_page(SETTINGS)
+    fill(at, "track_sea")
+    assert str(ready.path.parent / "track_sea") in words(at) and not at.error
+    button(at, "Add discipline").click().run()
+    assert not at.exception and Store.open(ready.path.parent / "track_sea").name == "Marine biology"
+
+
+def test_folder_that_cannot_be_made_says_which_one_is_missing(ready, tmp_path):  # noqa: F811
+    at = open_page(SETTINGS)
+    field(at.text_input, "Folder for the new discipline").input(str(tmp_path / "nowhere" / "sea")).run()
+    assert str(tmp_path / "nowhere") in at.error[0].value
+
+
+def test_new_folder_typed_at_the_top_is_sent_to_the_right_place(ready, tmp_path):  # noqa: F811
+    at = open_page(SETTINGS)
+    field(at.text_input, "Folder on this computer").input(str(tmp_path / "sea"))
+    button(at, "Use this folder").click().run()
+    assert "Add a discipline" in at.error[0].value and load_settings().folder == ready.path

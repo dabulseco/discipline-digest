@@ -69,21 +69,40 @@ def topics_from(text: str) -> dict[str, str]:
 def add(settings: Settings) -> None:
     st.header("Add a discipline")
     st.caption("A separate collection with its own folder, topics, briefs and notes. It uses the same models.")
+    beside = settings.folder.parent if settings.folder else None
+    where = f" The app makes the folder in `{beside}`, next to the one you use now." if beside else ""
+    st.markdown(
+        f"1. Type a name for the new folder below, such as `track_biology`, and press Return.{where} "
+        "For another place, type the full path. If a colleague shared a discipline with you, type the path of its folder.\n"
+        "2. Fill in the boxes that appear: a name, the subject and a category label.\n"
+        "3. Choose **Suggest topics**, or type your own, and change the list as you like.\n"
+        "4. Choose **Add discipline**. Its empty library opens, and you can switch disciplines at the top of every page."
+    )
     typed = st.text_input(
         "Folder for the new discipline",
-        placeholder="An empty folder, a new one, or one that was shared with you",
-        help="Usually next to your other collection in Google Drive. If the folder is not there yet, the app makes it.",
+        placeholder="track_biology",
+        help="It must be new or empty, or already hold a collection. It cannot be inside the folder of another discipline.",
         key="new_folder",
     )
     if not typed.strip():
         return
     folder = folder_from(typed)
+    if beside and len(folder.parts) == 1 and not folder.is_absolute():  # only a name
+        folder = beside / folder
     state = inspect_folder(folder) if folder.is_absolute() else "missing"
     if name := overlap(folder):
         st.error(f"That folder is used by {ui.plain(name)}, or one is inside the other. Choose a separate folder.")
         return
     is_new = state == "missing" and folder.is_absolute() and folder.parent.is_dir() and not folder.exists()
-    if state in FOLDER_PROBLEMS and not is_new:
+    if is_new:
+        st.caption(f"New folder: `{folder}`")
+    elif not folder.is_absolute():
+        st.error("Type the full path of the folder, starting from the top of the disk.")
+        return
+    elif state == "missing" and not folder.parent.is_dir():
+        st.error(f"The app can make the new folder, but not the one it goes in, which does not exist: `{folder.parent}`")
+        return
+    elif state in FOLDER_PROBLEMS:
         st.error(FOLDER_PROBLEMS[state])
         return
     if state == "collection":
