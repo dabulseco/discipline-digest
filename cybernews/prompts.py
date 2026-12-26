@@ -18,7 +18,7 @@ FIELDS = """How to fill in the form:
 attack_types only holds kinds of attack, such as "ransomware" or "phishing".
 - grade_levels, skills: only for learning standards; otherwise empty.
 - summary.overview: 3 to 6 plain sentences.
-- summary.key_facts: the 4 to 10 most useful facts. Each needs a passage copied word for word from the material, \
+- summary.key_facts: the 4 to 10 most useful facts. Each statement must make sense on its own: say what a number counts and who or what it is about. Each needs a passage copied word for word from the material, \
 one sentence or less, with nothing changed or left out.
 - summary.lessons: what a reader could learn or do, only if the material supports it.
 - For learning standards, the overview covers purpose, structure, grade levels and main skill areas, \

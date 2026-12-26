@@ -109,10 +109,10 @@ def _entry(job: Job, source: Extracted, result: SummaryResult, store: Store, set
         created_at=now,
         updated_at=now,
         retrieved_at=now,
-        title=final.title.strip() or source.title or job.label,
         url=job.url,
         canonical_url=canonical_url(job.url) if job.url else None,
         # What the page itself states beats what a model read.
+        title=source.title or final.title.strip() or job.label,
         publisher=source.publisher or final.publisher,
         published_on=source.published_on or final.published_on,
         origin=ORIGINS[job.kind],

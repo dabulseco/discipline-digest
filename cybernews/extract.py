@@ -52,11 +52,10 @@ def _from_pdf(body: bytes) -> Extracted:
     try:
         reader = PdfReader(io.BytesIO(body))
         pages = [page.extract_text() or "" for page in reader.pages]
-        title = reader.metadata.title if reader.metadata else None
     except Exception as e:  # pypdf raises many kinds of error for damaged or locked files
         raise Unreadable("This PDF could not be read. It may be damaged or password protected.") from e
     text = "\n\n".join(f"[page {n}]\n{text.strip()}" for n, text in enumerate(pages, 1))
-    return Extracted(text=text, title=(title or "").strip() or None)
+    return Extracted(text=text)  # titles stored in PDFs are often wrong, so the models read it instead
 
 
 def _from_html(body: bytes, url: str | None) -> Extracted:

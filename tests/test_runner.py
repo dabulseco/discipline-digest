@@ -61,10 +61,11 @@ def test_link_becomes_entry(env):
 
 
 def test_details_stated_by_the_page_beat_the_model(env):
-    env.llm.final = make_extraction(publisher="Wrong", published_on=None)
+    env.llm.final = make_extraction(title="Reworded", publisher="Wrong", published_on=None)
     env.queue.add_link("https://example.com/a")
     env.run()
     [entry] = env.store.scan().entries
+    assert entry.title == "Example State portal outage"
     assert (entry.publisher, str(entry.published_on)) == ("Example News", "2026-12-20")
 
 
