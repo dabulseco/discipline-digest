@@ -163,3 +163,9 @@ def settings():
     from cybernews.settings import Settings
 
     return Settings(draft_models=["m1", "m2", "m3"], primary_model="m1")
+
+
+@pytest.fixture(autouse=True)
+def own_app_folder(tmp_path, monkeypatch):
+    """No test may touch the files of the installed app."""
+    monkeypatch.setenv("CYBERNEWS_HOME", str(tmp_path / "app"))

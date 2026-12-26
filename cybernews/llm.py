@@ -29,6 +29,13 @@ class OllamaUnavailable(Exception):
     """Ollama is not running or cannot be reached."""
 
 
+class ModelMissing(Exception):
+    """A chosen model is no longer installed."""
+
+    def __init__(self, name: str):
+        super().__init__(f"{name} is not installed in Ollama. Choose a replacement in Settings.")
+
+
 class BadModelOutput(Exception):
     """A model failed, or did not return the requested form."""
 
@@ -63,6 +70,13 @@ def text_models(models: list[ModelInfo], show_all: bool = False) -> list[ModelIn
         for m in models
         if "completion" in m.capabilities and (show_all or not any(w in m.name.lower() for w in NARROW_PURPOSE))
     ]
+
+
+def find_models(llm: LLM, names: list[str]) -> dict[str, ModelInfo]:
+    models = {m.name: m for m in llm.list_models()}
+    if missing := [n for n in names if n not in models]:
+        raise ModelMissing(missing[0])
+    return models
 
 
 def embedding_models(models: list[ModelInfo]) -> list[ModelInfo]:

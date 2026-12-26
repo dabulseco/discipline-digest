@@ -1,4 +1,5 @@
 import hashlib
+from datetime import datetime, timezone
 
 import streamlit as st
 
@@ -47,7 +48,8 @@ def pick(proposals: list[Proposal], context: str) -> bool:
             for p in group:
                 row = p.row
                 details = " | ".join(str(x) for x in (row.published_on or row.added_on, row.kind, row.publisher) if x)
-                label = f"{':orange-badge[new] ' if p.is_new else ''}{ui.plain(row.title)} ({ui.plain(details)})"
+                badge = ":orange-badge[new] " if p.is_new else ":gray-badge[not offered before] " if p.is_late else ""
+                label = f"{badge}{ui.plain(row.title)} ({ui.plain(details)})"
                 if st.checkbox(label, p.ticked, key=f"pick_{context}_{row.id}"):
                     chosen += 1
                     if row.kind != "standard" and (row.kind == "news" or row.incident_id):
@@ -97,7 +99,14 @@ def start(shown: list[str], context: str, request: dict) -> None:
     request = {"series_id": id} | request | {"title": title}
     excluded = [i for i in offered if i not in chosen]
     ui.get_queue().add_brief(
-        BriefRequest(id=id, entry_ids=chosen, excluded_ids=excluded, primary_only=state.primary_only, **request)
+        BriefRequest(
+            id=id,
+            entry_ids=chosen,
+            excluded_ids=excluded,
+            primary_only=state.primary_only,
+            asked_at=datetime.now(timezone.utc),
+            **request,
+        )
     )
     runner.start_in_background()
     stop_choosing()
@@ -214,8 +223,11 @@ def show(brief: Brief) -> None:
         st.button("Refresh", icon=":material/refresh:", on_click=start_refresh, args=(brief,))
         name = f"brief-{brief.id}.md"
         st.download_button("Download", lambda: brief_markdown(brief), name, mime="text/markdown", on_click="ignore")
-        if new := sum(p.is_new for p in repeat(brief)):
+        proposals = repeat(brief)
+        if new := sum(p.is_new for p in proposals):
             st.markdown(f"{new} new matching {'entry' if new == 1 else 'entries'}")
+        if late := sum(p.is_late for p in proposals):
+            st.markdown(f"{late} older {'entry also matches' if late == 1 else 'entries also match'} now")
     st.info(BRIEF_NOTICE, icon=":material/info:")
     for name, title in SECTION_TITLES.items():
         if points := brief.sections.get(name):
@@ -243,6 +255,8 @@ def show(brief: Brief) -> None:
     st.caption(ui.plain(models))
     if brief.read_in_groups:
         st.caption("There were too many entries to read at once, so they were read in groups and then combined.")
+    if brief.points_left_out:
+        st.caption("Some draft points were left out when the drafts were combined, because they did not fit in the model.")
     if brief.shortened:
         numbers = ", ".join(map(str, brief.shortened))
         st.caption(f"Some facts were left out for at least one model, because these sources were too long for it: {numbers}")

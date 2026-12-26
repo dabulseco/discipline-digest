@@ -11,7 +11,7 @@ from pydantic import Field
 
 from . import prompts
 from .index import Filters, Index, Row
-from .llm import LLM, BadModelOutput, ModelInfo, PromptTooLong
+from .llm import LLM, BadModelOutput, ModelInfo, PromptTooLong, find_models
 from .models import SECTIONS, Brief, BriefPoint, BriefRequest, BriefSource, Entry, Tidy
 from .pipeline import SMALLEST_PART, MergeFailed, NotEnoughDrafts, limits, shrinking, unwrap
 from .settings import Settings
@@ -52,7 +52,8 @@ class BriefForm(Tidy):
 class Proposal:
     row: Row
     ticked: bool
-    is_new: bool = False
+    is_new: bool = False  # added since the previous brief
+    is_late: bool = False  # was there already, but not offered then
 
 
 def propose(
@@ -65,7 +66,7 @@ def propose(
     vector: list[float] | None,
     previous: Brief | None = None,
 ) -> list[Proposal]:
-    """Entries for a brief, best first. With a previous brief, its choices are kept and later matches are marked new."""
+    """Entries for a brief, best first. With a previous brief, its choices are kept and other matches are marked."""
     filters = Filters(topic_ids=[topic_id] if topic_id else [], date_from=date_from, date_to=date_to)
     if question:
         rows, ticked = _matches(index, settings, question, vector, filters), TICKED
@@ -79,7 +80,16 @@ def propose(
     chosen, seen = set(previous.entry_ids), {*previous.entry_ids, *previous.excluded_ids}
     listed = {r.id for r in rows}
     rows += [r for r in index.search() if r.id in chosen and r.id not in listed]
-    return [Proposal(r, r.id in chosen or r.id not in seen, r.id not in seen) for r in rows]
+    asked = previous.asked_at or previous.created_at
+
+    def again(row: Row) -> Proposal:
+        if row.id in seen:
+            return Proposal(row, row.id in chosen)
+        is_new = row.created_at > asked
+        # An older one was put in the topic since, or is only further down the results of a question.
+        return Proposal(row, is_new or not question, is_new, not is_new)
+
+    return [again(r) for r in rows]
 
 
 def _matches(index: Index, settings: Settings, question: str, vector: list[float] | None, filters: Filters) -> list[Row]:
@@ -106,15 +116,16 @@ class Reading:
     form: BriefForm
     in_groups: bool
     shortened: set[int]
+    points_left_out: bool
 
 
 def write(
     llm: LLM, settings: Settings, request: BriefRequest, entries: list[Entry], on_state: Callable[[str], None]
 ) -> Brief:
     """Entries of one event must already have the same incident_id."""
-    models = {m.name: m for m in llm.list_models()}
     sources = number_sources(entries)
     names = [settings.primary_model] if request.primary_only else settings.draft_models
+    models = find_models(llm, [*names, settings.primary_model])
     subject = f"The brief is about: {unwrap(request.question or request.title)}"
 
     def draft(name: str) -> Reading | str:
@@ -131,13 +142,14 @@ def write(
         raise NotEnoughDrafts([], [d for d in drafts if isinstance(d, str)])
 
     good = [r.form for r in readings]
-    final = good[0]
+    final, left_out = good[0], any(r.points_left_out for r in readings)
     if not request.primary_only:
         on_state("merging")
         try:
-            final = _merge(llm, models[settings.primary_model], subject, good, sources)
+            final, cut = _merge(llm, models[settings.primary_model], subject, good, sources)
         except BadModelOutput as e:
             raise MergeFailed([], str(e)) from e
+        left_out = left_out or cut
 
     sections = {
         name: [BriefPoint(text=p.text, cites=p.sources) for p in getattr(final, name) if p.text.strip()]
@@ -154,6 +166,7 @@ def write(
         primary_model=settings.primary_model,
         read_in_groups=any(r.in_groups for r in readings),
         shortened=sorted({n for r in readings for n in r.shortened}),
+        points_left_out=left_out,
     )
 
 
@@ -196,7 +209,7 @@ def _read_all(llm: LLM, model: ModelInfo, subject: str, sources: list[BriefSourc
     num_ctx, room = limits(model)
     room -= len(subject) + 1
     waiting = [(group, room) for group in _groups(sources, room)]
-    notes, shortened = [], set()
+    notes, shortened, left_out = [], set(), False
     while waiting:
         group, most = waiting.pop(0)
         if len(group) == 1 and len(_as_text(group)) > most:
@@ -214,12 +227,14 @@ def _read_all(llm: LLM, model: ModelInfo, subject: str, sources: list[BriefSourc
     while len(notes) > 1:
         batch, notes = notes[:4], notes[4:]
 
-        def combine(room: int) -> BriefForm:
-            user = f"{subject}\n{_forms(batch, room)}"
-            return llm.chat_json(model.name, prompts.brief_combine(), user, BriefForm, num_ctx)
+        def combine(room: int) -> tuple[BriefForm, bool]:
+            text, cut = _forms(batch, room)
+            return llm.chat_json(model.name, prompts.brief_combine(), f"{subject}\n{text}", BriefForm, num_ctx), cut
 
-        notes.append(shrinking(room, combine))
-    return Reading(notes[0], grouped, shortened)
+        combined, cut = shrinking(room, combine)
+        notes.append(combined)
+        left_out = left_out or cut
+    return Reading(notes[0], grouped, shortened, left_out)
 
 
 def _shorten(source: BriefSource, room: int) -> BriefSource:
@@ -234,11 +249,14 @@ def _shorten(source: BriefSource, room: int) -> BriefSource:
     return source
 
 
-def _merge(llm: LLM, model: ModelInfo, subject: str, drafts: list[BriefForm], sources: list[BriefSource]) -> BriefForm:
+def _merge(
+    llm: LLM, model: ModelInfo, subject: str, drafts: list[BriefForm], sources: list[BriefSource]
+) -> tuple[BriefForm, bool]:
+    """The combined brief, and whether any draft points had to be left out."""
     num_ctx, room = limits(model)
 
-    def attempt(room: int) -> BriefForm:
-        notes = _forms(drafts, room * 2 // 3)
+    def attempt(room: int) -> tuple[BriefForm, bool]:
+        notes, cut = _forms(drafts, room * 2 // 3)
         cited = {n for d in drafts for name in SECTIONS for p in getattr(d, name) for n in p.sources}
         left = room - len(notes)
         fitting = []
@@ -247,7 +265,7 @@ def _merge(llm: LLM, model: ModelInfo, subject: str, drafts: list[BriefForm], so
                 fitting.append(source)
                 left -= size
         user = f"{subject}\n{notes}\n{_as_text(sorted(fitting, key=lambda s: s.number))}"
-        return llm.chat_json(model.name, prompts.brief_merge(), user, BriefForm, num_ctx)
+        return llm.chat_json(model.name, prompts.brief_merge(), user, BriefForm, num_ctx), cut
 
     return shrinking(room - len(subject) - 2, attempt)
 
@@ -293,9 +311,10 @@ def _as_text(sources: list[BriefSource]) -> str:
     return "\n".join([*lines, "</event>"] if event is not None else lines)
 
 
-def _forms(forms: list[BriefForm], room: int) -> str:
+def _forms(forms: list[BriefForm], room: int) -> tuple[str, bool]:
+    """The notes as text, and whether any points had to be left out."""
     each = room // len(forms) - 50
-    texts = []
+    texts, cut = [], False
     for number, form in enumerate(forms, 1):
         form = form.model_copy(deep=True)
         # Drop the last points of the longest section until the notes fit.
@@ -304,8 +323,9 @@ def _forms(forms: list[BriefForm], room: int) -> str:
             if len(longest) <= 1:
                 break
             longest.pop()
+            cut = True
         texts.append(f'<notes number="{number}">\n{unwrap(text)}\n</notes>')
-    return "\n".join(texts)
+    return "\n".join(texts), cut
 
 
 # Checking

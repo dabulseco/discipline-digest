@@ -55,5 +55,5 @@ def differences(mine: Entry, theirs: Entry) -> list[tuple[str, Any, Any]]:
 def replace_reading(current: Entry, new: Entry) -> Entry:
     """The current entry with what a new reading found, except in fields that a person changed."""
     fields = [f for f in EDITABLE if f not in current.edited_fields and f != "user_notes"]
-    fields += ["summary.disagreements", "drafts", "primary_model", "retrieved_at"]
+    fields += ["summary.disagreements", "drafts", "primary_model", "retrieved_at", "from_page"]
     return with_values(current, {f: get(new, f) for f in fields})

@@ -94,3 +94,20 @@ def test_another_way_of_reading_replaces_a_failed_one(queue, sample_entry):
 def test_failed_event_check_can_be_started_again(queue):
     queue.set_state(queue.add_group().id, "needs_attention", "Failed.")
     assert queue.add_group().state == "waiting" and len(queue.all()) == 1
+
+
+def test_interrupted_copy_of_a_source_never_looks_complete(queue, monkeypatch):
+    job = queue.add_link("https://example.com/a")
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr("cybernews.files.os.replace", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            queue.save_source(job.id, b"{}")
+    assert not queue.source_cache(job.id).exists()
+    queue.save_source(job.id, b"{}")
+    assert queue.source_cache(job.id).read_bytes() == b"{}"
+    queue.discard_contents(job.id)
+    assert list(queue.source_cache(job.id).parent.iterdir()) == []

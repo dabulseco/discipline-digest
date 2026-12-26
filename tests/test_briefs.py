@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -6,10 +7,10 @@ from cybernews import prompts
 from cybernews.briefs import changed_sources, check_points, propose, write
 from cybernews.edits import apply_edits
 from cybernews.index import Index
-from cybernews.llm import PromptTooLong
+from cybernews.llm import ModelMissing, PromptTooLong
 from cybernews.models import BriefPoint, BriefSource, KeyFact, Summary
 from cybernews.pipeline import MergeFailed, NotEnoughDrafts
-from tests.conftest import make_entry, make_request
+from tests.conftest import NOW, make_entry, make_request
 
 
 def entry(letter, **changes):
@@ -78,7 +79,7 @@ def test_refresh_remembers_what_was_chosen(index, store, settings, fake_llm):
     index.sync(store)
     found = choose(index, settings, topic_id="starter-ransomware", previous=brief)
     # "a" has left the topic since, but was chosen; "d" was deleted.
-    assert shown(found) == {"a": (True, False), "b": (False, False), "c": (True, True)}
+    assert shown(found) == {"a": (True, False), "b": (False, False), "c": (True, False)}
 
 
 # Writing
@@ -289,3 +290,33 @@ def test_dense_entry_does_not_cut_the_entries_after_it(brief, fake_llm):
 
 def test_entry_missing_from_this_computer_is_not_called_deleted(brief):
     assert changed_sources(brief(entry("a")), {}) == {1: "missing"}
+
+
+def test_older_entries_that_match_later_are_not_called_new(index, settings):
+    index.fill(entry("a"), entry("b"))
+    asked = NOW + timedelta(hours=1)
+    request = make_request([entry("a").id], question=None, topic_id="starter-ransomware")
+    index.fill(
+        entry("c", topic_ids=["starter-ransomware"], created_at=NOW - timedelta(days=1)),
+        entry("d", topic_ids=["starter-ransomware"], created_at=asked + timedelta(minutes=1)),
+    )
+    previous = SimpleNamespace(**request.model_dump() | {"asked_at": asked, "created_at": asked + timedelta(hours=1)})
+    found = choose(index, settings, topic_id="starter-ransomware", previous=previous)
+    assert {p.row.title[-1]: (p.ticked, p.is_new, p.is_late) for p in found} == {
+        "a": (True, False, False),
+        "c": (True, False, True),
+        "d": (True, True, False),
+    }
+
+
+@pytest.mark.parametrize("points, left_out", [(2, False), (400, True)])
+def test_points_left_out_before_combining_are_recorded(fake_llm, settings, points, left_out):
+    fake_llm.brief = {"patterns": [{"text": f"Point {n}. " + "word " * 30, "sources": [1]} for n in range(points)]}
+    brief = write(fake_llm, settings, make_request([entry("a").id]), [entry("a")], lambda state: None)
+    assert brief.points_left_out == left_out
+
+
+def test_model_removed_before_a_brief_is_named(fake_llm, settings):
+    fake_llm.models = [m for m in fake_llm.models if m.name != "m2"]
+    with pytest.raises(ModelMissing, match="m2 is not installed"):
+        write(fake_llm, settings, make_request([entry("a").id]), [entry("a")], lambda state: None)

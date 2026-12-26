@@ -137,3 +137,20 @@ def test_slow_download_that_keeps_moving_is_allowed(monkeypatch):
             yield b"x"
 
     assert len(fetch("https://example.com/", client=client(lambda r: httpx.Response(200, content=chunks()))).body) == 8
+
+
+def test_address_with_accents_is_read():
+    seen = []
+
+    def answer(request):
+        seen.append((request.headers["host"], request.extensions["sni_hostname"]))
+        return httpx.Response(200, text="ok")
+
+    assert fetch("https://m\u00fcnchen.example.com/nachr\u00edcht", client=client(answer)).body == b"ok"
+    assert seen == [("xn--mnchen-3ya.example.com",) * 2]
+
+
+def test_impossible_address_is_explained():
+    with pytest.raises(FetchError) as e:
+        fetch("https://a\u2028b.example.com/")
+    assert e.value.reason == "unsupported"

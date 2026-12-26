@@ -95,5 +95,8 @@ def brief_markdown(brief: Brief) -> str:
 
 
 def _text(text: str) -> str:
-    """Web text as plain words: no HTML, links or images."""
-    return re.sub(r"([\\`*_\[\]<>])", r"\\\1", " ".join(text.split()))
+    """Web text as plain words: no HTML, links, images, headings or lists."""
+    text = re.sub(r"([\\`*_\[\]<>@])", r"\\\1", " ".join(text.split()))
+    # Many programs turn a bare address into a link, unless it is written like this.
+    text = re.sub(r"(?i)(?<=www)\.|:(?=//)", r"\\\g<0>", text)
+    return re.sub(r"^(\d*)([#+.)-])(?=\s|#|$)", r"\1\\\2", text)

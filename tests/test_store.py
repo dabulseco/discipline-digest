@@ -1,8 +1,12 @@
 import shutil
+import threading
+import time
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
+from cybernews.models import Incident, Topic
 from cybernews.store import (
     FolderUnavailable,
     NewerFormat,
@@ -12,6 +16,7 @@ from cybernews.store import (
     TopicNameTaken,
     inspect_folder,
 )
+from tests.conftest import NOW
 
 STARTERS = {
     "Ransomware",
@@ -213,3 +218,122 @@ def test_settled_version_is_set_aside_not_deleted(store, sample_entry):
     store.settle(b, a)
     assert store.other_versions(b) == [] and store.load(a.id) == b
     assert any("A's title" in p.read_text() for p in (store.path / "items").iterdir())
+
+
+def test_failed_save_puts_the_old_source_back(store, sample_entry, monkeypatch):
+    store.save_new(sample_entry, "old text")
+
+    def full(entry):
+        raise FolderUnavailable("disk full")
+
+    monkeypatch.setattr(store, "_write_entry", full)
+    with pytest.raises(FolderUnavailable):
+        store.update(sample_entry, "new text")
+    assert store.source_text(sample_entry.id) == "old text"
+
+
+def test_only_one_of_two_simultaneous_saves_is_accepted(store, sample_entry, monkeypatch):
+    store.save_new(sample_entry, "text")
+    original, results = store._replace, []
+
+    def slow(*args):
+        time.sleep(0.1)  # long enough for the other save to have read the same revision
+        original(*args)
+
+    monkeypatch.setattr(store, "_replace", slow)
+
+    def save(title):
+        try:
+            results.append(store.update(sample_entry.model_copy(update={"title": title})).title)
+        except RevisionConflict:
+            results.append("refused")
+
+    threads = [threading.Thread(target=save, args=(t,)) for t in ("One", "Two")]
+    [t.start() for t in threads], [t.join() for t in threads]
+    assert results.count("refused") == 1 and store.load(sample_entry.id).title in results
+
+
+@pytest.mark.parametrize("failing", ["mkdir", "collection.json"])
+def test_failed_setup_is_explained_and_can_be_tried_again(tmp_path, monkeypatch, failing):
+    folder = tmp_path / "news"
+    folder.mkdir()
+    with monkeypatch.context() as m:
+        if failing == "mkdir":
+            original = Path.mkdir
+
+            def mkdir(self, *args, **options):
+                if self.name == "topics":
+                    raise OSError(28, "No space left on device")
+                original(self, *args, **options)
+
+            m.setattr(Path, "mkdir", mkdir)
+        else:
+            write = Store._write
+
+            def fail(self, path, text):
+                if path.name == failing:
+                    raise FolderUnavailable("Could not write")
+                write(self, path, text)
+
+            m.setattr(Store, "_write", fail)
+        with pytest.raises(FolderUnavailable, match="could not be set up"):
+            Store.create(folder, "News")
+    assert inspect_folder(folder) == "empty"
+    assert Store.create(folder, "News").topics()
+
+
+def test_part_of_a_collection_is_recognized(store):
+    (store.path / "collection.json").unlink()
+    assert inspect_folder(store.path) == "incomplete"
+
+
+@pytest.mark.parametrize("kind", ["topic", "event"])
+def test_opposite_merges_leave_one_in_use(store, kind):
+    if kind == "topic":
+        a, b = store.add_topic("A"), store.add_topic("B")
+        save, everything, resolved = store.save_topic, store.topics, store.resolved_topics
+    else:
+        a, b = (Incident(id=x, name=x, updated_at=NOW) for x in "ab")
+        save, everything, resolved = store.save_incident, store.incidents, store.resolved_incidents
+    save(a.model_copy(update={"status": "merged", "merged_into": b.id}))
+    save(b.model_copy(update={"status": "merged", "merged_into": a.id}))
+    winner, loser = sorted((a.id, b.id))
+    status = {t.id: t.status for t in everything()}
+    assert (status[winner], status[loser]) == ("active", "merged")
+    assert resolved()[a.id].id == resolved()[b.id].id == winner
+
+
+def topic_conflict(store):
+    topic = store.add_topic("Botnets")
+    mine = topic.model_copy(update={"revision": 2, "name": "Mine"})
+    theirs = topic.model_copy(update={"revision": 2, "name": "Theirs", "updated_at": topic.updated_at + timedelta(hours=1)})
+    store.save_topic(mine)
+    (store.path / "topics" / f"{topic.id} (1).json").write_text(theirs.model_dump_json(), encoding="utf-8")
+    return mine, theirs
+
+
+def test_topic_changed_on_two_computers_is_reported(store):
+    mine, theirs = topic_conflict(store)
+    assert store.conflicts(Topic) == [(theirs, mine)] and store.conflicts(Incident) == []
+    [problem] = store.scan().problems
+    assert problem.kind == "conflict_copy" and "Topics page" in problem.detail
+
+
+@pytest.mark.parametrize("keep", ["Mine", "Theirs"])
+def test_topic_conflict_can_be_settled(store, keep):
+    mine, theirs = topic_conflict(store)
+    store.settle(*((mine, theirs) if keep == "Mine" else (theirs, mine)))
+    assert store.conflicts(Topic) == [] and store.resolve_topic(mine.id).name == keep
+    assert len(list((store.path / "topics").glob("*.old"))) >= 1
+
+
+def test_changing_a_topic_keeps_the_version_from_another_computer(store):
+    mine, theirs = topic_conflict(store)
+    changed = store.change_topic(mine.id, description="New")
+    assert (changed.name, store.conflicts(Topic)) == ("Theirs", [(changed, mine)])
+
+
+def test_identical_copies_of_a_topic_are_not_a_conflict(store):
+    topic = store.add_topic("Botnets")
+    (store.path / "topics" / f"{topic.id} (1).json").write_text(topic.model_dump_json(), encoding="utf-8")
+    assert store.conflicts(Topic) == [] and store.scan().problems == []

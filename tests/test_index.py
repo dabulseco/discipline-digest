@@ -320,3 +320,12 @@ def test_slow_folder_does_not_lock_the_index(index, index_path, store, sample_en
     monkeypatch.setattr(store, "source_text", source_text)
     index.sync(store)
     assert ids(index.search("text")) == [sample_entry.id]
+
+
+def test_closest_entries_can_be_limited_to_some(index, store):
+    ids = [f"2026-12-25-{x * 8}" for x in "abcdefgh"]
+    for id in ids:
+        store.save_new(make_entry(id, canonical_url=id), "text")
+    index.sync(store)
+    index.save_vectors("e1", {id: ("text", [1.0, n / 10]) for n, id in enumerate(ids)})
+    assert [r.id for r in index.related_to(ids[0], "e1", among={ids[6], ids[7]})] == [ids[6], ids[7]]

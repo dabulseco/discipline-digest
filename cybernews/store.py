@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 import secrets
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,11 +13,19 @@ from typing import Literal, TypeVar
 
 from pydantic import ValidationError
 
+from . import files
 from .models import FORMAT_VERSION, Brief, Entry, Incident, Topic, new_id
+from .settings import app_dir
 
-FolderState = Literal["missing", "not_writable", "empty", "collection", "other_files"]
+FolderState = Literal["missing", "not_writable", "empty", "collection", "incomplete", "other_files"]
 Shared = TypeVar("Shared", Topic, Incident, Brief)
+Record = TypeVar("Record", Entry, Topic, Incident)
 SUBFOLDERS = ("items", "sources", "topics", "incidents", "briefs")
+FOLDERS = {Entry: "items", Topic: "topics", Incident: "incidents", Brief: "briefs"}
+WHERE_TO_COMPARE = {
+    Topic: "Another copy of topic “{}”. Open the Topics page to compare.",
+    Incident: "Another copy of event “{}”. Open one of its reports in the Library to compare.",
+}
 SYSTEM_FILES = {".ds_store", "desktop.ini", "thumbs.db", "icon\r", ".localized"}
 STARTER_TOPICS = {
     "Ransomware": "Attacks that lock or steal data and demand payment.",
@@ -40,8 +50,9 @@ class NewerFormat(Exception):
 
 
 class RevisionConflict(Exception):
-    def __init__(self, current: Entry):
-        super().__init__("This entry was changed somewhere else.")
+    def __init__(self, current: "Entry | Topic | Incident"):
+        what = {Topic: "topic", Incident: "event"}.get(type(current), "entry")
+        super().__init__(f"This {what} was changed somewhere else.")
         self.current = current
 
 
@@ -76,7 +87,10 @@ def inspect_folder(path: Path) -> FolderState:
         return "not_writable"
     if "collection.json" in names:
         return "collection"
-    return "other_files" if any(n.lower() not in SYSTEM_FILES for n in names) else "empty"
+    names = [n for n in names if n.lower() not in SYSTEM_FILES]
+    if names and set(names) <= set(SUBFOLDERS):
+        return "incomplete"
+    return "other_files" if names else "empty"
 
 
 class Store:
@@ -89,14 +103,25 @@ class Store:
         state = inspect_folder(path)
         if state != "empty":
             raise NotUsable(f"A new collection needs an empty, writable folder; this one is: {state}.")
-        for sub in SUBFOLDERS:
-            (path / sub).mkdir()
-        store = cls(path, name)
-        for topic, description in STARTER_TOPICS.items():
-            store.save_topic(Topic(id=_starter_id(topic), name=topic, description=description, updated_at=_now()))
-        # Written last, so a folder only counts as a collection once it is complete.
-        details = {"format_version": FORMAT_VERSION, "id": new_id(), "name": name}
-        store._write(path / "collection.json", json.dumps(details, indent=2))
+        store, made = cls(path, name), []
+        try:
+            for sub in SUBFOLDERS:
+                (path / sub).mkdir()
+                made.append(path / sub)
+            for topic, description in STARTER_TOPICS.items():
+                store.save_topic(Topic(id=_starter_id(topic), name=topic, description=description, updated_at=_now()))
+            # Written last, so a folder only counts as a collection once it is complete.
+            details = {"format_version": FORMAT_VERSION, "id": new_id(), "name": name}
+            store._write(path / "collection.json", json.dumps(details, indent=2))
+        except (OSError, FolderUnavailable) as e:
+            # Take away only what was made here, so that the folder can be used once the problem is solved.
+            with suppress(OSError):
+                for topic in STARTER_TOPICS:
+                    (path / "topics" / f"{_starter_id(topic)}.json").unlink(missing_ok=True)
+                for sub in made:
+                    sub.rmdir()
+            reason = (e.strerror if isinstance(e, OSError) else None) or str(e)
+            raise FolderUnavailable(f"The collection could not be set up in this folder. {reason}") from e
         return store
 
     @classmethod
@@ -121,52 +146,65 @@ class Store:
     def update(self, entry: Entry, source_text: str | None = None) -> Entry:
         if entry.format_version > FORMAT_VERSION:
             raise NewerFormat("This entry was written by a newer version of the app.")
-        copies = self._copies(entry.id)
-        current = copies[0][1]
-        if current.revision != entry.revision:
-            raise RevisionConflict(current)
-        updated = entry.model_copy(update={"revision": entry.revision + 1, "updated_at": _now()})
-        if source_text is not None:
-            self._write(self.path / "sources" / f"{entry.id}.md", source_text)
-        self._replace(copies, current, updated)
-        return updated
+        with self._alone():
+            copies = self._copies(Entry, entry.id)
+            current = copies[0][1]
+            if current.revision != entry.revision:
+                raise RevisionConflict(current)
+            updated = _next(current, entry)
+            if source_text is None:
+                self._replace(copies, current, updated)
+                return updated
+            source, old = self.path / "sources" / f"{entry.id}.md", None
+            with suppress(OSError, UnicodeDecodeError):  # not synced yet
+                old = source.read_text(encoding="utf-8")
+            self._write(source, source_text)
+            try:
+                self._replace(copies, current, updated)
+            except FolderUnavailable:
+                if old is not None:  # a summary must never sit beside text that it was not made from
+                    with suppress(FolderUnavailable):
+                        self._write(source, old)
+                raise
+            return updated
 
     def other_versions(self, entry: Entry) -> list[Entry]:
         """What a sync program kept beside this entry because two computers changed it at the same time."""
-        others: list[Entry] = []
-        for _, copy in self._copies(entry.id):
-            if not any(_same(copy, known) for known in (entry, *others)):
-                others.append(copy)
-        return others
+        return _others(entry, [copy for _, copy in self._copies(Entry, entry.id)])
 
-    def settle(self, keep: Entry, other: Entry) -> None:
+    def settle(self, keep: Record, other: Record) -> None:
         """Choose between two versions. The file with the other one stays in the folder under a name that is not read."""
-        copies = self._copies(keep.id)
-        newest = copies[0][1]
-        if newest not in (keep, other):
-            raise RevisionConflict(newest)
-        for path, entry in copies:
-            if _same(entry, other):
-                self._set_aside(path)
-        kept = keep if keep == newest else keep.model_copy(update={"revision": newest.revision + 1, "updated_at": _now()})
-        self._replace([(p, e) for p, e in copies if not _same(e, other)], keep, kept)
+        with self._alone():
+            copies = self._copies(type(keep), keep.id)
+            newest = copies[0][1]
+            if newest not in (keep, other):
+                raise RevisionConflict(newest)
+            for path, record in copies:
+                if _same(record, other):
+                    self._set_aside(path)
+            kept = keep if keep == newest else _next(newest, keep)
+            self._replace([(p, r) for p, r in copies if not _same(r, other)], keep, kept)
 
-    def _copies(self, id: str) -> list[tuple[Path, Entry]]:
-        """Every file with this entry, newest first."""
+    def _copies(self, shape: type[Record], id: str) -> list[tuple[Path, Record]]:
+        """Every file with this record, newest first."""
         self._require_folder()
-        copies = [(p, e) for p in (self.path / "items").glob(f"{id}*.json") if (e := _read_entry(p)) and e.id == id]
+        paths = (self.path / FOLDERS[shape]).glob(f"{id}*.json")
+        copies = [(p, r) for p in paths if (r := _read(p, shape)) and r.id == id]
         if not copies:
             raise KeyError(id)
         return sorted(copies, key=lambda c: (_newest(c[1]), c[0].stem == id), reverse=True)
 
-    def _replace(self, copies: list[tuple[Path, Entry]], old: Entry, new: Entry) -> None:
+    def _replace(self, copies: list[tuple[Path, Record]], old: Record, new: Record) -> None:
         """Save a new version without writing over one that it is not based on."""
-        main = self.path / "items" / f"{new.id}.json"
+        main = self.path / FOLDERS[type(new)] / f"{new.id}.json"
         if main.exists() and dict(copies).get(main) != old:
             self._move(main, main.with_name(f"{new.id} (other {secrets.token_hex(4)}).json"))
-        self._write_entry(new)
-        for path, entry in copies:
-            if path != main and entry == old:
+        if isinstance(new, Entry):
+            self._write_entry(new)
+        else:
+            self._write(main, new.model_dump_json(indent=2))
+        for path, record in copies:
+            if path != main and record == old:
                 self._set_aside(path)
 
     def _set_aside(self, path: Path) -> None:
@@ -174,16 +212,25 @@ class Store:
 
     def _move(self, path: Path, to: Path) -> None:
         try:
-            os.replace(path, to)
+            files.replace(path, to)
         except OSError as e:
-            raise FolderUnavailable(f"Could not write to the shared folder: {self.path}") from e
+            raise self._not_written(e) from e
+
+    @contextmanager
+    def _alone(self) -> Iterator[None]:
+        """Keep the app and the runner, which share this computer, from changing the collection at the same moment."""
+        name = hashlib.sha256(str(self.path.resolve()).encode()).hexdigest()[:12]
+        with files.lock(app_dir() / f"collection-{name}.lock", wait=30) as mine:
+            if not mine:
+                raise FolderUnavailable("Another change is still being saved. Try again in a moment.")
+            yield
 
     def set_deleted(self, id: str, deleted: bool) -> Entry:
         """Entries are only marked as deleted, so that this syncs and can be undone."""
         return self.update(self.load(id).model_copy(update={"deleted": deleted}))
 
     def load(self, id: str) -> Entry:
-        return self._copies(id)[0][1]
+        return self._copies(Entry, id)[0][1]
 
     def source_text(self, id: str) -> str:
         self._require_folder()
@@ -207,53 +254,70 @@ class Store:
                 problems.append(Problem(path, "conflict_copy", f"Another copy of entry {entry.id}. Open “{entry.title}” to compare."))
             if entry.id not in best or _newest(entry) > _newest(best[entry.id]):
                 best[entry.id] = entry
+        for shape, detail in WHERE_TO_COMPARE.items():
+            for record, _ in self.conflicts(shape):
+                path = self.path / FOLDERS[shape] / f"{record.id}.json"
+                problems.append(Problem(path, "conflict_copy", detail.format(record.name)))
         return ScanResult(list(best.values()), problems)
+
+    def conflicts(self, shape: type[Topic] | type[Incident]) -> list[tuple[Topic | Incident, Topic | Incident]]:
+        """The version in use and another one, for each record that two computers changed at the same time."""
+        found = []
+        for copies in self._by_id(shape).values():
+            newest = max(copies, key=_newest)
+            found += [(newest, other) for other in _others(newest, copies)]
+        return found
 
     # Topics
 
     def topics(self) -> list[Topic]:
-        return sorted(self._read_all("topics", Topic), key=lambda t: t.name.lower())
+        return sorted(self._read_all(Topic), key=lambda t: t.name.lower())
 
     def save_topic(self, topic: Topic) -> None:
         self._write(self.path / "topics" / f"{topic.id}.json", topic.model_dump_json(indent=2))
 
     def suggest_topic(self, name: str) -> Topic:
         name = " ".join(name.split())
-        named = [t for t in self.topics() if t.name.lower() == name.lower()]
-        if named:  # a current topic if there is one, otherwise what the merged one became
-            return self.resolve_topic(min(named, key=lambda t: t.status == "merged").id)
-        topic = Topic(id=new_id(), name=name, status="suggested", updated_at=_now())
-        self.save_topic(topic)
-        return topic
+        with self._alone():
+            named = [t for t in self.topics() if t.name.lower() == name.lower()]
+            if named:  # a current topic if there is one, otherwise what the merged one became
+                return self.resolve_topic(min(named, key=lambda t: t.status == "merged").id)
+            topic = Topic(id=new_id(), name=name, status="suggested", updated_at=_now())
+            self.save_topic(topic)
+            return topic
 
     def add_topic(self, name: str, description: str = "") -> Topic:
-        topic = Topic(id=new_id(), name=self._free_name(name), description=description.strip(), updated_at=_now())
-        self.save_topic(topic)
-        return topic
+        with self._alone():
+            topic = Topic(id=new_id(), name=self._free_name(name), description=description.strip(), updated_at=_now())
+            self.save_topic(topic)
+            return topic
 
     def change_topic(
         self, id: str, *, name: str | None = None, description: str | None = None, approve: bool = False
     ) -> Topic:
         changes = {}
-        if name is not None:
-            changes["name"] = self._free_name(name, id)
-        if description is not None:
-            changes["description"] = description.strip()
-        if approve:
-            changes["status"] = "active"
-        return self._change_topic(id, changes)
+        with self._alone():
+            if name is not None:
+                changes["name"] = self._free_name(name, id)
+            if description is not None:
+                changes["description"] = description.strip()
+            if approve:
+                changes["status"] = "active"
+            return self._change(Topic, id, changes)
 
     def merge_topic(self, id: str, into: str) -> None:
-        target = self.resolve_topic(into)
-        if target.id == id:
-            raise ValueError("A topic cannot be merged into itself.")
-        self._change_topic(id, {"status": "merged", "merged_into": target.id})
+        with self._alone():
+            target = self.resolve_topic(into)
+            if target.id == id:
+                raise ValueError("A topic cannot be merged into itself.")
+            self._change(Topic, id, {"status": "merged", "merged_into": target.id})
 
-    def _change_topic(self, id: str, changes: dict) -> Topic:
-        topic = next(t for t in self.topics() if t.id == id)
-        topic = topic.model_copy(update={**changes, "revision": topic.revision + 1, "updated_at": _now()})
-        self.save_topic(topic)
-        return topic
+    def _change(self, shape: type[Shared], id: str, changes: dict) -> Shared:
+        copies = self._copies(shape, id)
+        current = next(r for r in self._read_all(shape) if r.id == id)
+        changed = _next(current, current.model_copy(update=changes))
+        self._replace(copies, copies[0][1], changed)
+        return changed
 
     def _topic_named(self, name: str) -> Topic | None:
         return next((t for t in self.topics() if t.status != "merged" and t.name.lower() == name.lower()), None)
@@ -276,10 +340,14 @@ class Store:
     # Incidents
 
     def incidents(self) -> list[Incident]:
-        return self._read_all("incidents", Incident)
+        return self._read_all(Incident)
 
     def save_incident(self, incident: Incident) -> None:
         self._write(self.path / "incidents" / f"{incident.id}.json", incident.model_dump_json(indent=2))
+
+    def merge_incident(self, id: str, into: str) -> None:
+        with self._alone():
+            self._change(Incident, id, {"status": "merged", "merged_into": into})
 
     def resolved_incidents(self) -> dict[str, Incident]:
         return _resolved(self.incidents())
@@ -287,7 +355,7 @@ class Store:
     # Briefs. Each version is a file of its own that never changes.
 
     def briefs(self) -> list[Brief]:
-        return sorted(self._read_all("briefs", Brief), key=lambda b: b.created_at, reverse=True)
+        return sorted(self._read_all(Brief), key=lambda b: b.created_at, reverse=True)
 
     def brief(self, id: str) -> Brief:
         for brief in self.briefs():
@@ -301,28 +369,29 @@ class Store:
     def fingerprint(self) -> str:
         """Changes whenever an entry, topic or incident file does."""
         self._require_folder()
-        files = [
+        found = [
             (p.parent.name, p.name, s.st_mtime_ns, s.st_size)
             for folder in ("items", "topics", "incidents")
             for p in (self.path / folder).glob("*.json")
             if (s := _stat(p))
         ]
-        return f"{self.path}:{hashlib.sha256(repr(sorted(files)).encode()).hexdigest()}"
+        return f"{self.path}:{hashlib.sha256(repr(sorted(found)).encode()).hexdigest()}"
 
     # Files
 
-    def _read_all(self, folder: str, shape: type[Shared]) -> list[Shared]:
-        """The newest copy of each record. Files that are still syncing are left out."""
+    def _read_all(self, shape: type[Shared]) -> list[Shared]:
+        """The newest copy of each record."""
+        best = {id: max(copies, key=_newest) for id, copies in self._by_id(shape).items()}
+        return list(_without_loops(best).values()) if shape is not Brief else list(best.values())
+
+    def _by_id(self, shape: type[Shared]) -> dict[str, list[Shared]]:
+        """Every copy of each record. Files that are still syncing are left out."""
         self._require_folder()
-        best: dict[str, Shared] = {}
-        for path in (self.path / folder).glob("*.json"):
-            try:
-                record = shape.model_validate_json(path.read_text(encoding="utf-8"))
-            except (OSError, ValidationError, UnicodeDecodeError):
-                continue
-            if record.id not in best or _newest(record) > _newest(best[record.id]):
-                best[record.id] = record
-        return list(best.values())
+        found: dict[str, list[Shared]] = {}
+        for path in (self.path / FOLDERS[shape]).glob("*.json"):
+            if record := _read(path, shape):
+                found.setdefault(record.id, []).append(record)
+        return found
 
     def _write_entry(self, entry: Entry) -> None:
         self._write(self.path / "items" / f"{entry.id}.json", entry.model_dump_json(indent=2))
@@ -335,17 +404,39 @@ class Store:
         temporary = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
         try:
             temporary.write_text(text, encoding="utf-8", newline="\n")
-            os.replace(temporary, path)
+            files.replace(temporary, path)
         except OSError as e:
-            temporary.unlink(missing_ok=True)
-            raise FolderUnavailable(f"Could not write to the shared folder: {self.path}") from e
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
+            raise self._not_written(e) from e
+
+    def _not_written(self, e: OSError) -> FolderUnavailable:
+        in_use = " A file may be open in another program." if isinstance(e, PermissionError) else ""
+        return FolderUnavailable(f"Could not write to the shared folder: {self.path}.{in_use}")
 
 
-def _read_entry(path: Path) -> Entry | None:
+def _read(path: Path, shape: type[Entry] | type[Shared]) -> Entry | Shared | None:
     try:
-        return Entry.model_validate_json(path.read_text(encoding="utf-8"))
+        return shape.model_validate_json(path.read_text(encoding="utf-8"))
     except (OSError, ValidationError, UnicodeDecodeError):
         return None
+
+
+def _next(current: Record, changed: Record) -> Record:
+    return changed.model_copy(update={"revision": current.revision + 1, "updated_at": _now()})
+
+
+def _without_loops(records: dict[str, Shared]) -> dict[str, Shared]:
+    """Two computers may have merged the same two records into each other. Then every computer keeps the same one."""
+    healed = dict(records)
+    for start in records:
+        path = [start]
+        while (into := healed[path[-1]].merged_into) in healed and into not in path:
+            path.append(into)
+        if into in path:
+            winner = min(path[path.index(into) :])
+            healed[winner] = healed[winner].model_copy(update={"status": "active", "merged_into": None})
+    return healed
 
 
 def _resolved(records: list[Shared]) -> dict[str, Shared]:
@@ -366,7 +457,16 @@ def _starter_id(name: str) -> str:
     return "starter-" + name.lower().replace(" ", "-")
 
 
-def _same(one: Entry, other: Entry) -> bool:
+def _others(record: Record, copies: list[Record]) -> list[Record]:
+    """The copies that say something else."""
+    others: list[Record] = []
+    for copy in copies:
+        if not any(_same(copy, known) for known in (record, *others)):
+            others.append(copy)
+    return others
+
+
+def _same(one: Record, other: Record) -> bool:
     return one.model_dump(exclude={"revision", "updated_at"}) == other.model_dump(exclude={"revision", "updated_at"})
 
 

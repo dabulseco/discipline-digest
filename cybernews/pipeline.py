@@ -10,7 +10,7 @@ from datetime import date, datetime, timezone
 from typing import TypeVar
 
 from . import prompts
-from .llm import LLM, BadModelOutput, ModelInfo, PromptTooLong
+from .llm import LLM, BadModelOutput, ModelInfo, PromptTooLong, find_models
 from .models import Draft, Entry, Extraction, Topic
 from .settings import Settings
 
@@ -46,8 +46,8 @@ class SummaryResult:
 def summarize(
     llm: LLM, source: str, settings: Settings, topics: list[Topic], on_state: Callable[[str], None]
 ) -> SummaryResult:
-    models = {m.name: m for m in llm.list_models()}
     names = settings.draft_models
+    models = find_models(llm, [*names, settings.primary_model])
 
     on_state("summarizing")
     with ThreadPoolExecutor(max_workers=len(names) if settings.run_together else 1) as pool:

@@ -76,3 +76,12 @@ def test_web_text_in_markdown_stays_text(url):
     text = re.sub(r"\\.", "", brief_markdown(brief))  # a backslash makes the next character plain text
     for active in ("<b>", "<script>", "](javascript", "![i]", "> ["):
         assert active not in text, active
+
+
+def test_addresses_and_marks_in_a_brief_stay_plain_text():
+    from cybernews.export import _text
+
+    assert _text("See https://bad.example and www.bad.example") == r"See https\://bad.example and www\.bad.example"
+    assert _text("Write to a@bad.example") == r"Write to a\@bad.example"
+    assert [_text(t) for t in ("# Big", "- x", "+ x", "12. x", "3) x")] == [r"\# Big", r"\- x", r"\+ x", r"12\. x", r"3\) x"]
+    assert _text("Version 1.2 - fine: yes") == "Version 1.2 - fine: yes"

@@ -123,6 +123,7 @@ class Entry(BaseModel):
     summary: Summary
     drafts: list[Draft] = Field(default_factory=list)
     primary_model: str
+    from_page: list[str] | None = None  # details that the web page itself states; None if that was not recorded
     user_notes: str = ""
     edited_fields: list[str] = Field(default_factory=list)
 
@@ -176,6 +177,7 @@ class BriefRequest(BaseModel):
     entry_ids: list[str]
     excluded_ids: list[str] = Field(default_factory=list)  # offered, but not wanted
     primary_only: bool = False
+    asked_at: Moment | None = None
 
 
 class Brief(BriefRequest):
@@ -188,6 +190,7 @@ class Brief(BriefRequest):
     primary_model: str
     read_in_groups: bool
     shortened: list[int] = Field(default_factory=list)  # sources too long to be read whole
+    points_left_out: bool = False  # some draft points did not fit when the drafts were combined
 
 
 class Topic(BaseModel):

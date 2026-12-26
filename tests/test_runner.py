@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +12,8 @@ from cybernews.incidents import join
 from cybernews.index import Index
 from cybernews.jobs import JobQueue
 from cybernews.models import KeyFact
-from tests.conftest import FakeLLM, make_entry, make_extraction, make_request
+from cybernews.store import FolderUnavailable, Store
+from tests.conftest import NOW, FakeLLM, make_entry, make_extraction, make_request
 from tests.test_extract import fixture, pdf, WORDS
 
 ARTICLE = "The college restored its portal from backups. " * 20
@@ -439,3 +441,116 @@ def test_versions_are_numbered_when_saved(env, two):
         env.queue.add_brief(request)
     env.run()
     assert sorted(b.version for b in env.store.briefs()) == [1, 2, 3]
+
+
+def test_damaged_copy_of_a_source_is_downloaded_again(env):
+    job = env.queue.add_link("https://example.com/a")
+    env.queue.source_cache(job.id).write_text('{"text": "half')
+    assert env.run() == 1 and len(env.fetched) == 1
+
+
+def test_model_removed_while_reading_leaves_the_job_waiting(env, monkeypatch):
+    original = runner.fetch
+
+    def fetch_and_remove(url):
+        env.llm.models = [m for m in env.llm.models if m.name != "m2"]
+        return original(url)
+
+    monkeypatch.setattr(runner, "fetch", fetch_and_remove)
+    jobs = [env.queue.add_link(f"https://example.com/{x}") for x in "ab"]
+    assert env.run() == 0
+    for job in jobs:
+        job = env.queue.get(job.id)
+        assert job.state == "waiting" and "m2 is not installed" in job.message
+
+
+def test_model_removed_after_saving_does_not_lose_the_entry(env):
+    env.store.save_new(make_entry(), "text")
+    during_merge(env, lambda: setattr(env.llm, "models", [m for m in env.llm.models if m.name != "m1"]))
+    env.queue.add_link("https://example.com/b")
+    assert env.run() == 1 and env.queue.all()[0].state == "done"
+
+
+def test_changed_settings_apply_to_the_next_job(env, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    other = Store.create(other, "Other")
+    now = [(env.store, env.llm, env.settings)]
+
+    def change():
+        now[0] = (other, env.llm, env.settings.model_copy(update={"draft_models": ["m2"]}))
+
+    during_merge(env, change)
+    for x in "ab":
+        env.queue.add_link(f"https://example.com/{x}")
+    assert runner.run_pending(env.store, env.queue, env.llm, env.settings, lambda: now[0]) == 2
+    [first], [second] = env.store.scan().entries, other.scan().entries
+    assert (len(first.drafts), len(second.drafts)) == (3, 1)
+
+
+def test_settings_that_stop_working_are_explained(env):
+    job = env.queue.add_link("https://example.com/a")
+
+    def broken():
+        raise FolderUnavailable("The shared folder is not available")
+
+    assert runner.run_pending(env.store, env.queue, env.llm, env.settings, broken) == 0
+    assert env.queue.get(job.id).state == "needs_attention" and "not available" in env.queue.get(job.id).message
+
+
+def test_reading_saved_text_again_corrects_what_a_model_got_wrong(env):
+    entry = make_entry(title="Wrong", publisher="Wrong", published_on=date(2020, 1, 1), origin="pasted text", url=None)
+    env.store.save_new(entry, "Published December 20, 2026. " + "Some text. " * 60)
+    env.queue.add_reread(entry, download=False)
+    env.run()
+    now = env.store.load(entry.id)
+    assert (now.title, now.publisher, now.published_on) == ("Example State portal outage", "Example News", date(2026, 12, 20))
+
+
+def test_reading_saved_text_again_keeps_what_it_cannot_find(env):
+    day = date(2026, 12, 20)
+    entry = make_entry(title="Kept", publisher="Kept", published_on=day, origin="uploaded PDF", url=None)
+    env.store.save_new(entry, "Published December 20, 2026. " + "Some text. " * 60)
+    env.llm.final = make_extraction(title=" ", publisher=None, published_on=None)
+    env.queue.add_reread(entry, download=False)
+    env.run()
+    now = env.store.load(entry.id)
+    assert (now.title, now.publisher, now.published_on) == ("Kept", "Kept", day)
+
+
+def test_only_details_from_the_page_are_protected(env, monkeypatch):
+    page = Extracted(text=ARTICLE, title="Page title")
+    monkeypatch.setattr(runner, "extract", lambda *args: page)
+    env.queue.add_link("https://example.com/a")
+    env.run()
+    [entry] = env.store.scan().entries
+    assert (entry.title, entry.publisher, entry.from_page) == ("Page title", "Example News", ["title"])
+    env.llm.final = make_extraction(title="Model title", publisher="Corrected")
+    env.queue.add_reread(entry, download=False)
+    env.run()
+    entry = env.store.load(entry.id)
+    assert (entry.title, entry.publisher, entry.from_page) == ("Page title", "Corrected", ["title"])
+
+
+def test_older_entries_are_checked_against_events_that_came_later(env):
+    entries = [make_entry(f"2026-12-25-{x * 8}", canonical_url=x, title=x) for x in "abc"]
+    for e in entries:
+        env.store.save_new(e, "text")
+    join(env.store, entries[1].id, entries[2].id)
+    env.llm.same_event = {"b": "yes"}
+    env.queue.add_group()
+    env.run()
+    assert len({e.incident_id for e in env.store.scan().entries}) == 1 and env.store.load(entries[0].id).incident_id
+
+
+def test_later_entries_do_not_crowd_out_earlier_ones(env):
+    """All are equally close in meaning, but only earlier ones may be asked about."""
+    env.use_embedding()
+    for n, x in enumerate("abcdefgh"):
+        created = NOW + timedelta(minutes=n)
+        entry = make_entry(f"2026-12-25-{x * 8}", canonical_url=x, title=x, organizations=[x], created_at=created)
+        env.store.save_new(entry, "text")
+    env.queue.add_group()
+    env.run()
+    asked = [user for _, system, user in env.llm.calls if system.startswith(prompts.SAME_EVENT)]
+    assert [user.count("<report ") for user in asked] == [1, 2, 3, 4, 5, 5, 5]

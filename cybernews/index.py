@@ -7,7 +7,7 @@ import sqlite3
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from .models import Entry
 from .store import FolderUnavailable, Problem, Store
 
-SCHEMA = 4
+SCHEMA = 5
 Status = Literal["active", "deleted", "failed_draft", "passage_missing", "duplicate"]
 LISTS = ("sectors", "attack_types", "organizations", "audience", "grade_levels")
 
@@ -43,6 +43,7 @@ class Row(BaseModel):
     publisher: str | None
     published_on: date | None
     added_on: date
+    created_at: datetime
     topics: list[str]
     duplicate_of: str | None
     has_failed_draft: bool
@@ -191,7 +192,14 @@ class Index:
                 [(id, model, _hash(text), np.asarray(v, "<f4").tobytes()) for id, (text, v) in vectors.items()],
             )
 
-    def related(self, vector: list[float], model: str, filters: Filters = Filters(), limit: int = 10) -> list[Row]:
+    def related(
+        self,
+        vector: list[float],
+        model: str,
+        filters: Filters = Filters(),
+        limit: int = 10,
+        among: set[str] | None = None,
+    ) -> list[Row]:
         """The entries closest in meaning, closest first. Scores differ too much between models to set a cut-off."""
         with self._db() as db:
             found = db.execute(
@@ -201,7 +209,9 @@ class Index:
         usable = [
             (r.row, np.frombuffer(v, "<f4"))
             for data, v in found
-            if len(v) == wanted.nbytes and (r := _Record.model_validate_json(data)).matches(filters)
+            if len(v) == wanted.nbytes
+            and (r := _Record.model_validate_json(data)).matches(filters)
+            and (among is None or r.row.id in among)
         ]
         if not usable:
             return []
@@ -210,14 +220,13 @@ class Index:
         scores = matrix @ wanted / np.where(lengths == 0, 1, lengths)
         return [usable[i][0] for i in np.argsort(-scores, kind="stable")[:limit]]
 
-    def related_to(self, id: str, model: str, filters: Filters = Filters(), limit: int = 5) -> list[Row]:
-        """The entries closest in meaning to one that is already in the index."""
+    def related_to(self, id: str, model: str, among: set[str], limit: int = 5) -> list[Row]:
+        """Which of some entries are closest in meaning to one that is already in the index."""
         with self._db() as db:
             own = db.execute("SELECT data FROM vectors WHERE id = ? AND model = ?", (id, model)).fetchone()
         if own is None:
             return []
-        rows = self.related(np.frombuffer(own[0], "<f4").tolist(), model, filters, limit + 1)
-        return [r for r in rows if r.id != id][:limit]
+        return self.related(np.frombuffer(own[0], "<f4").tolist(), model, limit=limit, among=among - {id})
 
     def has_url(self, canonical: str) -> bool:
         with self._db() as db:
@@ -274,6 +283,7 @@ def _record(entry: Entry, duplicate_of: str | None, topics: dict, incidents: dic
         publisher=entry.publisher,
         published_on=entry.published_on,
         added_on=entry.created_at.astimezone().date(),
+        created_at=entry.created_at,
         topics=list(current.values()),
         duplicate_of=duplicate_of,
         has_failed_draft=any(d.status == "failed" for d in entry.drafts),

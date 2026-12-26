@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -11,7 +11,7 @@ from cybernews.incidents import join
 from cybernews.models import BriefRequest, KeyFact, Summary
 from cybernews.settings import Settings, load_settings, save_settings
 from tests.conftest import FakeLLM, make_entry, make_request
-from tests.test_store import conflict
+from tests.test_store import conflict, topic_conflict
 from tests.test_urls import NOTES
 
 ROOT = Path(__file__).parent.parent
@@ -713,7 +713,8 @@ def test_changed_and_deleted_sources_are_labelled(ready, written):
 
 def test_brief_can_be_refreshed(ready, written, on_topic):
     c = on_topic[2]
-    new = make_entry("2026-12-25-eeeeeeee", canonical_url="e", title="Brand new", topic_ids=["starter-education-sector"])
+    topic, added = ["starter-education-sector"], written.created_at + timedelta(minutes=1)
+    new = make_entry("2026-12-25-eeeeeeee", canonical_url="e", title="Brand new", topic_ids=topic, created_at=added)
     ready.save_new(new, "text")
     at = open_page(BRIEFS, brief=written.id)
     assert "1 new matching entry" in words(at)
@@ -844,3 +845,72 @@ def test_old_publication_dates_can_be_edited(ready):
     at = open_page(LIBRARY, entry=entry.id)
     button(at, "Edit").click().run()
     assert not at.exception
+
+
+def test_failed_folder_setup_is_explained(tmp_path, monkeypatch):
+    folder = tmp_path / "news"
+    folder.mkdir()
+    original = Path.mkdir
+
+    def mkdir(self, *args, **options):
+        if self.name == "sources":
+            raise OSError(28, "No space left on device")
+        original(self, *args, **options)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    at = open_page("app_pages/settings.py")
+    field(at.text_input, "Folder on this computer").input(str(folder))
+    button(at, "Use this folder").click().run()
+    assert not at.exception and "could not be set up" in words(at) and "No space left" in words(at)
+    assert load_settings().folder is None
+
+
+@pytest.mark.parametrize("choice, name", [("Keep this version", "Theirs"), ("Use the other version", "Mine")])
+def test_topic_from_two_computers_can_be_settled(ready, choice, name):
+    mine, _ = topic_conflict(ready)
+    at = open_page("app_pages/topics.py")
+    assert "two computers" in words(at) and "Mine" in words(at)
+    button(at, choice).click().run()
+    assert not at.exception and "two computers" not in words(at)
+    assert ready.resolve_topic(mine.id).name == name
+
+
+def test_event_from_two_computers_can_be_settled(ready, reports):
+    a, b, _ = reports
+    join(ready, a.id, b.id)
+    [event] = ready.incidents()
+    other = event.model_copy(update={"revision": 5, "name": "Another name"})
+    (ready.path / "incidents" / f"{event.id} (1).json").write_text(other.model_dump_json(), encoding="utf-8")
+    at = open_page("app_pages/library.py", entry=a.id)
+    assert "two computers" in words(at) and "Another name" in words(at)
+    button(at, "Use the other version").click().run()
+    assert not at.exception and "two computers" not in words(at)
+    assert ready.incidents()[0].name == event.name
+
+
+def test_failed_search_by_meaning_is_not_repeated_at_once(by_meaning, app_env, monkeypatch):
+    app_env.embed_fails = True
+    calls = []
+    original = app_env.embed
+    monkeypatch.setattr(app_env, "embed", lambda *args: calls.append(1) or original(*args))
+    at = open_page("app_pages/library.py")
+    field(at.text_input, "Search").input("school").run()
+    at.run()
+    assert len(calls) == 1 and "Only words were searched" in words(at)
+    app_env.embed_fails = False
+    monkeypatch.setattr(ui, "RETRY_SECONDS", 0)
+    at.run()
+    assert len(calls) == 2 and "Only words were searched" not in words(at)
+
+
+def test_older_matches_are_not_counted_as_new(ready, written):
+    late = make_entry("2026-12-25-eeeeeeee", canonical_url="e", title="Late", topic_ids=["starter-education-sector"])
+    ready.save_new(late, "text")
+    at = open_page("app_pages/briefs.py", brief=written.id)
+    assert "1 older entry also matches now" in words(at) and "new matching" not in words(at)
+
+
+def test_points_left_out_are_mentioned(ready, written):
+    assert "points were left out" not in words(open_page("app_pages/briefs.py", brief=written.id))
+    ready.save_brief(written.model_copy(update={"points_left_out": True}))
+    assert "points were left out" in words(open_page("app_pages/briefs.py", brief=written.id))

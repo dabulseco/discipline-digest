@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from cybernews.extract import TooLittleText, Unreadable, extract
+from cybernews.extract import Extracted, TooLittleText, Unreadable, extract
 
 FIXTURES = Path(__file__).parent / "fixtures"
 WORDS = "The college restored its systems from offline backups after the attack ended. " * 5
@@ -91,3 +91,9 @@ def test_ordinary_article_has_no_related_documents():
 def test_a_year_in_the_text_is_not_mistaken_for_a_date():
     html = fixture("standards.html").replace(b"</main>", b"<p>Copyright 2026 Example. First released in August 2021.</p></main>")
     assert extract(html, "text/html", "https://example.org/standards").published_on is None
+
+
+def test_broken_characters_in_a_pdf_are_replaced(monkeypatch):
+    monkeypatch.setattr("cybernews.extract._from_pdf", lambda body: Extracted(text=f"{WORDS * 2} \ud835 \ud83d\ude00", title="a\udc00"))
+    found = extract(b"%PDF-", "application/pdf", None)
+    assert found.text.encode("utf-8") and found.text.endswith("\ufffd \U0001f600") and found.title == "a\ufffd"

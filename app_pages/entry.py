@@ -4,12 +4,13 @@ from datetime import date
 
 import streamlit as st
 
+from app_pages import versions
 from cybernews import runner, ui
 from cybernews.edits import apply_edits, differences, get
 from cybernews.export import topic_names
 from cybernews.incidents import dismiss, join, split
 from cybernews.index import Index, Row
-from cybernews.models import KINDS, Entry, Extraction, KeyFact, Summary
+from cybernews.models import KINDS, Entry, Extraction, Incident, KeyFact, Summary
 from cybernews.store import FolderUnavailable, NewerFormat, RevisionConflict, Store
 
 LISTS = {
@@ -126,6 +127,8 @@ def show_event(entry: Entry, store: Store, index: Index) -> None:
     # A suggestion is stored with one of the two entries, but shown on both.
     maybe = [r for r in rows.values() if r not in same and (r.id in entry.incident_suggestions or entry.id in r.suggestions)]
     st.subheader("Reports of the same event")
+    conflicts = [c for c in store.conflicts(Incident) if c[0].id in own]
+    versions.show(conflicts, "event", {i.id: i.name for i in store.incidents()}, store, attempt)
     for row in same:
         st.button(describe(row), key=f"open_{row.id}", type="tertiary", on_click=open_entry, args=(row.id,))
     with st.container(horizontal=True):

@@ -9,6 +9,7 @@ from pathlib import Path
 from platformdirs import user_data_path
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from . import files
 from .llm import DEFAULT_HOST, ModelInfo
 
 
@@ -43,15 +44,13 @@ def load_settings() -> Settings:
     except FileNotFoundError:
         return Settings()
     except (ValidationError, UnicodeDecodeError):
-        os.replace(file, file.with_name("settings.damaged.json"))
+        files.replace(file, file.with_name("settings.damaged.json"))
         return Settings()
 
 
 def save_settings(settings: Settings) -> None:
     file = app_dir() / "settings.json"
-    temporary = file.with_suffix(".tmp")
-    temporary.write_text(settings.model_dump_json(indent=2), encoding="utf-8")
-    os.replace(temporary, file)
+    files.write(file, settings.model_dump_json(indent=2).encode("utf-8"))
 
 
 def model_problems(settings: Settings, installed: list[ModelInfo]) -> list[str]:

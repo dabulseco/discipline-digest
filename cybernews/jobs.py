@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+from . import files
 from .models import BriefRequest, Entry, new_id
 from .urls import canonical_url
 
@@ -136,6 +137,10 @@ class JobQueue:
 
     def source_cache(self, id: str) -> Path:
         return self._payloads / f"{id}.source.json"
+
+    def save_source(self, id: str, data: bytes) -> None:
+        """Keep what was read, so that a retry does not download it again."""
+        files.write(self.source_cache(id), data)
 
     def discard_contents(self, id: str) -> None:
         for path in self._payloads.glob(f"{id}.*"):

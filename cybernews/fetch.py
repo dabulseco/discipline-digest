@@ -5,7 +5,7 @@ import socket
 import time
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 import httpx
 
@@ -57,12 +57,13 @@ def _fetch(url: str, client: httpx.Client) -> Fetched:
 
 def _get(url: str, client: httpx.Client, deadline: float) -> Fetched | str:
     """Return the page, or the address it redirects to."""
-    host, addresses = _checked_addresses(url)
+    address_line, addresses = _checked_addresses(url)
+    host = address_line.raw_host.decode("ascii")
     error: httpx.HTTPError | None = None
     for address in addresses:
         # Connect to the address that was checked, so the name cannot change underneath us.
-        pinned = httpx.URL(url).copy_with(host=address, fragment=None)
-        headers = {"User-Agent": USER_AGENT, "Host": urlsplit(url).netloc.rpartition("@")[2]}
+        pinned = address_line.copy_with(host=address, fragment=None)
+        headers = {"User-Agent": USER_AGENT, "Host": address_line.netloc.decode("ascii")}
         try:
             with client.stream(
                 "GET", pinned, headers=headers, extensions={"sni_hostname": host}, follow_redirects=False
@@ -87,13 +88,13 @@ def _get(url: str, client: httpx.Client, deadline: float) -> Fetched | str:
     raise FetchError("network", "Could not connect to the site.") from error
 
 
-def _checked_addresses(url: str) -> tuple[str, list[str]]:
+def _checked_addresses(url: str) -> tuple[httpx.URL, list[str]]:
     try:
-        parts = urlsplit(url)
-        host = parts.hostname
-    except ValueError:
+        parts = httpx.URL(url)  # turns a name with accents into the form that the internet uses
+        host = parts.raw_host.decode("ascii")
+    except (ValueError, httpx.InvalidURL):
         host = None
-    if not host or parts.scheme.lower() not in ("http", "https"):
+    if not host or parts.scheme not in ("http", "https"):
         raise FetchError("unsupported", "Only http and https web addresses can be read.")
     try:
         addresses = resolve(host)
@@ -104,7 +105,7 @@ def _checked_addresses(url: str) -> tuple[str, list[str]]:
         ip = getattr(ip, "ipv4_mapped", None) or ip
         if not ip.is_global or ip.is_multicast:
             raise FetchError("unsafe_address", "This address is on a private network, so it was not opened.")
-    return host, addresses
+    return parts, addresses
 
 
 def _check_status(status: int) -> None:

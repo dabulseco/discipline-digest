@@ -167,3 +167,12 @@ def test_entry_split_off_meanwhile_is_left_alone(store, add, check, fake_llm):
     meanwhile(fake_llm, lambda: split(store, a.id))
     check(c)
     assert incident(store, a) is None
+
+
+def test_only_possible_entries_count_towards_the_closest(store):
+    from cybernews.incidents import possible
+
+    entry = make_entry("2026-12-25-aaaaaaaa")
+    far = make_entry("2026-12-25-bbbbbbbb", published_on=date(2020, 1, 1))
+    near = make_entry("2026-12-25-cccccccc", organizations=[])
+    assert [e.id for e in possible(entry, [entry, far, near])] == [near.id]

@@ -2,7 +2,7 @@
 
 import io
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from urllib.parse import urldefrag, urljoin, urlsplit
 
@@ -45,7 +45,18 @@ def extract(body: bytes, content_type: str, url: str | None) -> Extracted:
         raise Unreadable(f"This kind of file cannot be read: {kind}.")
     if len(PAGE_MARKER.sub("", found.text).split()) < MIN_WORDS:
         raise TooLittleText
-    return found
+    return replace(
+        found,
+        text=_repaired(found.text),
+        title=_repaired(found.title),
+        publisher=_repaired(found.publisher),
+        related_documents=[_repaired(d) for d in found.related_documents],
+    )
+
+
+def _repaired(text: str | None) -> str | None:
+    """Some PDFs hold halves of characters, which cannot be saved."""
+    return text and text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def _from_pdf(body: bytes) -> Extracted:

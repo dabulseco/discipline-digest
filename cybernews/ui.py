@@ -1,6 +1,7 @@
 """Small helpers shared by the Streamlit pages."""
 
 import re
+import time
 from datetime import date, timedelta
 
 import streamlit as st
@@ -11,6 +12,7 @@ from .llm import BadModelOutput, ModelInfo, OllamaLLM, OllamaUnavailable
 from .settings import Settings, app_dir, model_problems
 from .store import FolderUnavailable, NewerFormat, NotUsable, Store
 
+RETRY_SECONDS = 30  # how long to leave an embedding model alone after it failed
 AI_NOTICE = "Summaries are written by AI and can be wrong, even when the models agree."
 
 
@@ -67,9 +69,13 @@ def meaning_of(settings: Settings, text: str) -> list[float] | None:
     """None if there is no embedding model or it cannot be used now."""
     if not settings.embedding_model or not text.strip():
         return None
+    model, failed_at = st.session_state.get("meaning_failed", (None, 0))
+    if model == settings.embedding_model and time.monotonic() - failed_at < RETRY_SECONDS:
+        return None  # it may be busy, and every click would wait for it again
     try:
         return query_vector(settings.ollama_host, settings.embedding_model, text.strip())
     except (OllamaUnavailable, BadModelOutput):
+        st.session_state.meaning_failed = settings.embedding_model, time.monotonic()
         return None
 
 

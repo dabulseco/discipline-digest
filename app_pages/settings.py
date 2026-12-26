@@ -20,6 +20,8 @@ from cybernews.store import FolderUnavailable, NewerFormat, NotUsable, Store, in
 FOLDER_PROBLEMS = {
     "missing": "That folder does not exist. Check the path and that Google Drive is running.",
     "not_writable": "The app cannot save files in that folder. If it is shared with you, ask for Editor access.",
+    "incomplete": "That folder has part of a collection. If it is still syncing, wait and try again. "
+    "If setting it up was interrupted, empty the folder and try again.",
     "other_files": "That folder has other files in it. Choose an empty folder, or one that already holds a collection.",
 }
 
@@ -66,7 +68,7 @@ if st.button("Use this folder", type="primary"):
         try:
             Store.create(folder, folder.name) if state == "empty" else Store.open(folder)
         except (FolderUnavailable, NotUsable, NewerFormat) as e:
-            st.error(str(e))
+            st.error(ui.plain(str(e)))
         else:
             valid_link = link if is_drive_folder_link(link) else None
             save_settings(settings.model_copy(update={"folder": folder, "drive_link": valid_link}))

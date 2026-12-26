@@ -5,66 +5,101 @@ import os
 import sqlite3
 import subprocess
 import sys
-import time
 import traceback
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
+from . import files
 from .briefs import write
 from .edits import replace_reading
 from .extract import Extracted, TooLittleText, Unreadable, extract
 from .fetch import FetchError, fetch
-from .incidents import file_entry
-from .index import Filters, Index
+from .incidents import file_entry, possible
+from .index import Index
 from .jobs import Job, JobQueue
-from .llm import LLM, BadModelOutput, OllamaLLM, OllamaUnavailable
+from .llm import LLM, BadModelOutput, ModelMissing, OllamaLLM, OllamaUnavailable
 from .models import BriefRequest, Entry, Extraction, Topic
-from .pipeline import MergeFailed, NotEnoughDrafts, SummaryResult, check_passages, summarize
+from .pipeline import MergeFailed, NotEnoughDrafts, SummaryResult, check_passages, date_in_source, summarize
 from .settings import Settings, app_dir, load_settings, model_problems
 from .store import FolderUnavailable, NewerFormat, NotUsable, RevisionConflict, Store
 from .urls import canonical_url
-
 
 
 class NothingLeft(Exception):
     """Every entry chosen for a brief has been deleted."""
 
 
+class NoFolder(Exception):
+    """No shared folder has been chosen."""
+
+
 log = logging.getLogger("cybernews")
 ORIGINS = {"link": "pasted link", "text": "pasted text", "pdf": "uploaded PDF"}
 EXTRACTED = TypeAdapter(Extracted)
 EXPECTED = (FetchError, TooLittleText, Unreadable, NotEnoughDrafts, MergeFailed, FolderUnavailable, NewerFormat, RevisionConflict, NothingLeft)
+CANNOT_START = (FolderUnavailable, NotUsable, NewerFormat, NoFolder)
+STATED = ("title", "publisher", "published_on")  # details that a web page may state itself
 
 
-def run_pending(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> int:
-    """Process everything that is waiting. Returns the number of new entries."""
+@dataclass
+class Tools:
+    """What a job works with."""
+
+    store: Store
+    llm: LLM
+    settings: Settings
+
+
+def run_pending(
+    store: Store,
+    queue: JobQueue,
+    llm: LLM,
+    settings: Settings,
+    latest: Callable[[], tuple[Store, LLM, Settings]] | None = None,
+) -> int:
+    """Process everything that is waiting. Returns the number of new entries.
+
+    Settings can change while there is work, so `latest` is asked for them before each job.
+    """
     with runner_lock() as mine:
         if not mine:
             return 0
+        tools = Tools(store, llm, settings)
         added, more = 0, True
         while more:
-            added += _run_jobs(store, queue, llm, settings)
-            fill_vectors(store, llm, settings)
+            added += _run_jobs(tools, queue, latest)
+            fill_vectors(tools.store, tools.llm, tools.settings)
             # Anything added in the meantime could not start a runner of its own. A message means it cannot start now.
             more = any(j.state == "waiting" and not j.message for j in queue.all())
         return added
 
 
-def _run_jobs(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> int:
+def _run_jobs(tools: Tools, queue: JobQueue, latest: Callable[[], tuple[Store, LLM, Settings]] | None) -> int:
     queue.return_interrupted()
-    try:
-        problems = model_problems(settings, llm.list_models())
-    except (OllamaUnavailable, BadModelOutput) as e:
-        problems = [str(e)]
-    if problems:
-        queue.explain_waiting(" ".join(problems))
-        return 0
     added = 0
-    while job := queue.claim_next():
+    while True:
+        if latest:
+            try:
+                tools.store, tools.llm, tools.settings = latest()
+            except CANNOT_START as e:
+                queue.explain_waiting(str(e), "needs_attention")
+                return added
+        store, llm, settings = tools.store, tools.llm, tools.settings
+        try:
+            problems = model_problems(settings, llm.list_models())
+        except (OllamaUnavailable, BadModelOutput) as e:
+            problems = [str(e)]
+        if problems:
+            queue.explain_waiting(" ".join(problems))
+            return added
+        if not (job := queue.claim_next()):
+            return added
         try:
             if job.kind.startswith("reread"):
                 _read_again(job, store, queue, llm, settings)
@@ -74,10 +109,10 @@ def _run_jobs(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> in
                 _write_brief(job, store, queue, llm, settings)
             else:
                 added += _add_entry(job, store, queue, llm, settings)
-        except OllamaUnavailable as e:
+        except (OllamaUnavailable, ModelMissing) as e:
             queue.set_state(job.id, "waiting")
             queue.explain_waiting(str(e))
-            break
+            return added
         except EXPECTED as e:
             log.warning("Job %s needs attention: %s", job.id, type(e).__name__)
             queue.set_state(job.id, "needs_attention", str(e))
@@ -85,7 +120,6 @@ def _run_jobs(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> in
             # The error's own message may quote the article, so only its type and location are logged.
             log.error("Job %s failed: %s\n%s", job.id, type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
             queue.set_state(job.id, "needs_attention", f"Something unexpected went wrong ({type(e).__name__}).")
-    return added
 
 
 def fill_vectors(store: Store, llm: LLM, settings: Settings) -> Index:
@@ -120,8 +154,9 @@ def _add_entry(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Sett
     entry = _entry(job, source, result, store, settings)
     store.save_new(entry, source.text)
     try:
-        file_entry(entry, store, llm, settings, _related(entry, fill_vectors(store, llm, settings), settings))
-    except (OllamaUnavailable, FolderUnavailable, RevisionConflict) as e:  # the entry itself is safe
+        index, others = fill_vectors(store, llm, settings), store.scan().entries
+        file_entry(entry, store, llm, settings, _related(entry, others, index, settings), others)
+    except (OllamaUnavailable, ModelMissing, FolderUnavailable, RevisionConflict) as e:  # the entry itself is safe
         log.warning("Could not check for reports of the same event: %s", type(e).__name__)
     _finish(job, queue)
     return 1
@@ -152,19 +187,23 @@ def _group(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings
     entries = {e.id: e for e in store.scan().entries}
     news = sorted((e for e in entries.values() if e.kind == "news" and not e.deleted), key=lambda e: e.created_at)
     ids = [e.id for e in news]
+    grouped = {e.id for e in news if e.incident_id}
     for number, id in enumerate(ids):
         queue.set_state(job.id, "reading", f"Checking {number + 1} of {len(ids)}")
-        # Only against earlier entries, so that no pair is asked about twice.
-        earlier = [entries[i] for i in ids[:number]]
-        if file_entry(entries[id], store, llm, settings, _related(entries[id], index, settings), earlier):
+        # Against earlier entries, and later ones that are never asked about because they have an event already.
+        # That way no pair is asked about twice.
+        others = [entries[i] for n, i in enumerate(ids) if n < number or i in grouped]
+        if file_entry(entries[id], store, llm, settings, _related(entries[id], others, index, settings), others):
             entries |= {e.id: e for e in store.scan().entries}
     _finish(job, queue)
 
 
-def _related(entry: Entry, index: Index, settings: Settings) -> list[str]:
+def _related(entry: Entry, others: list[Entry], index: Index, settings: Settings) -> list[str]:
+    """The closest in meaning of the entries that could report the same event."""
     if not settings.embedding_model:
         return []
-    return [r.id for r in index.related_to(entry.id, settings.embedding_model, Filters(kinds=["news"]))]
+    among = {e.id for e in possible(entry, others)}
+    return [r.id for r in index.related_to(entry.id, settings.embedding_model, among)]
 
 
 def _read_again(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> None:
@@ -183,9 +222,15 @@ def _read_again(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Set
         source = _read(job, queue)
         queue.set_related(job.id, source.related_documents)
     else:
-        stated = {"title": entry.title, "publisher": entry.publisher, "published_on": entry.published_on}
-        source = Extracted(text=store.source_text(entry.id), **stated)
+        # What a model read may be corrected. Older entries do not say which details those are, unless there was no page.
+        from_page = entry.from_page if entry.from_page is not None else STATED if entry.origin == ORIGINS["link"] else ()
+        source = Extracted(text=store.source_text(entry.id), **{f: getattr(entry, f) for f in from_page})
     result = _summarize(job, source, store, queue, llm, settings)
+    if not result.final.title.strip():
+        result.final.title = entry.title
+    result.final.publisher = result.final.publisher or entry.publisher
+    if not result.final.published_on and entry.published_on and date_in_source(entry.published_on, source.text):
+        result.final.published_on = entry.published_on
     new = _entry(job, source, result, store, settings)
     for attempt in range(3):  # someone may be editing the entry
         if (entry := current()) is None:
@@ -215,8 +260,10 @@ def _finish(job: Job, queue: JobQueue, message: str | None = None) -> None:
 
 def _read(job: Job, queue: JobQueue) -> Extracted:
     cache = queue.source_cache(job.id)
-    if cache.exists():
+    try:
         return EXTRACTED.validate_json(cache.read_bytes())
+    except (FileNotFoundError, ValidationError):  # not read yet, or not saved completely
+        pass
     if job.payload_path and job.payload_path.suffix == ".txt":
         source = Extracted(text=job.payload_path.read_text(encoding="utf-8"))
     elif job.payload_path:
@@ -224,7 +271,7 @@ def _read(job: Job, queue: JobQueue) -> Extracted:
     else:
         page = fetch(job.url)
         source = extract(page.body, page.content_type, page.url)
-    cache.write_bytes(EXTRACTED.dump_json(source))  # so that a retry does not download it again
+    queue.save_source(job.id, EXTRACTED.dump_json(source))
     return source
 
 
@@ -247,6 +294,7 @@ def _entry(job: Job, source: Extracted, result: SummaryResult, store: Store, set
         topic_ids=[t.id for t in _topics(final, store)],
         drafts=result.drafts,
         primary_model=settings.primary_model,
+        from_page=[f for f in STATED if getattr(source, f)],
     )
 
 
@@ -262,53 +310,13 @@ def _topics(final: Extraction, store: Store) -> list[Topic]:
 # One runner per machine. The operating system releases the lock if the runner crashes.
 
 
-@contextmanager
-def runner_lock() -> Iterator[bool]:
-    with open(app_dir() / "runner.lock", "a+b") as file:
-        mine = False
-        for attempt in range(5):
-            if mine := _try_lock(file):
-                break
-            time.sleep(0.05)
-        try:
-            yield mine
-        finally:
-            if mine:
-                _unlock(file)
+def runner_lock() -> AbstractContextManager[bool]:
+    return files.lock(app_dir() / "runner.lock", wait=0.2)
 
 
 def is_running() -> bool:
     with runner_lock() as free:
         return not free
-
-
-if sys.platform == "win32":
-    import msvcrt
-
-    def _try_lock(file) -> bool:
-        file.seek(0)
-        try:
-            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
-            return True
-        except OSError:
-            return False
-
-    def _unlock(file) -> None:
-        file.seek(0)
-        msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
-
-else:
-    import fcntl
-
-    def _try_lock(file) -> bool:
-        try:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except OSError:
-            return False
-
-    def _unlock(file) -> None:
-        fcntl.flock(file, fcntl.LOCK_UN)
 
 
 def start_in_background() -> None:
@@ -339,16 +347,25 @@ def main() -> None:
         filename=logs / "runner.log", encoding="utf-8", level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    settings, queue = load_settings(), JobQueue(app_dir() / "queue.sqlite")
-    if settings.folder is None:
-        queue.explain_waiting("Choose a shared folder in Settings.")
-        return
+    queue = JobQueue(app_dir() / "queue.sqlite")
     try:
-        store = Store.open(settings.folder)
-    except (FolderUnavailable, NotUsable, NewerFormat) as e:
-        queue.explain_waiting(str(e), "needs_attention")
+        store, llm, settings = _latest()
+    except CANNOT_START as e:
+        queue.explain_waiting(str(e), "waiting" if isinstance(e, NoFolder) else "needs_attention")
         return
-    log.info("Added %d entries", run_pending(store, queue, OllamaLLM(settings.ollama_host), settings))
+    log.info("Added %d entries", run_pending(store, queue, llm, settings, _latest))
+
+
+def _latest() -> tuple[Store, LLM, Settings]:
+    settings = load_settings()
+    if settings.folder is None:
+        raise NoFolder("Choose a shared folder in Settings.")
+    return Store.open(settings.folder), _ollama(settings.ollama_host), settings
+
+
+@lru_cache(maxsize=1)
+def _ollama(host: str) -> OllamaLLM:
+    return OllamaLLM(host)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,10 @@
 import streamlit as st
 
+from app_pages import versions
 from cybernews import ui
 from cybernews.models import Topic
 from cybernews.settings import load_settings
-from cybernews.store import FolderUnavailable, TopicNameTaken
+from cybernews.store import FolderUnavailable, RevisionConflict, TopicNameTaken
 
 st.title("Topics")
 st.caption("Models choose from these topics and may suggest new ones. A suggestion works like any other topic until you decide.")
@@ -11,10 +12,12 @@ store = ui.open_store(load_settings())
 index = ui.get_index()
 try:
     index.sync(store)
-    topics = [t for t in store.topics() if t.status != "merged"]
+    everything = store.topics()
+    conflicts = store.conflicts(Topic)
 except FolderUnavailable as e:
     st.error(ui.plain(str(e)))
     st.stop()
+topics = [t for t in everything if t.status != "merged"]
 counts = index.topic_counts()
 names = {t.id: t.name for t in topics}
 
@@ -25,7 +28,7 @@ def attempt(action, *args, **kwargs) -> None:
         action(*args, **kwargs)
     except TopicNameTaken as e:
         st.session_state.topic_error = (str(e), kwargs.get("id"), e.existing)
-    except (ValueError, FolderUnavailable) as e:
+    except (ValueError, KeyError, FolderUnavailable, RevisionConflict) as e:
         st.session_state.topic_error = (str(e), None, None)
 
 
@@ -82,6 +85,7 @@ if error := st.session_state.pop("topic_error", None):
     if id:
         st.button(f"Merge into {ui.plain(existing.name)}", on_click=attempt, args=(store.merge_topic, id, existing.id))
 
+versions.show(conflicts, "topic", {t.id: t.name for t in everything}, store, attempt)
 if suggested := [t for t in topics if t.status == "suggested"]:
     st.header("Suggested")
     for topic in suggested:
