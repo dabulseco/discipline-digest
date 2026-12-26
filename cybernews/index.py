@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
@@ -155,6 +156,11 @@ class Index:
     def has_url(self, canonical: str) -> bool:
         with self._db() as db:
             return db.execute("SELECT 1 FROM entries WHERE canonical = ?", (canonical,)).fetchone() is not None
+
+    def topic_counts(self) -> dict[str, int]:
+        with self._db() as db:
+            records = [_Record.model_validate_json(d) for (d,) in db.execute("SELECT data FROM entries")]
+        return dict(Counter(t for r in records if not r.row.deleted for t in r.topic_ids))
 
     def facets(self) -> dict[str, list[str]]:
         """Every value there is to filter by."""

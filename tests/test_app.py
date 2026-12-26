@@ -373,3 +373,69 @@ def test_entry_added_while_editing_does_not_undo_the_edit(ready, sample_entry):
     button(at, "Save").click().run()
     saved = ready.load(sample_entry.id)
     assert (saved.organizations, saved.topic_ids) == (["Acme"], ["starter-ransomware"])
+
+
+TOPICS_PAGE = "app_pages/topics.py"
+
+
+def topic_button(at, label, topic):
+    return next(b for b in at.button if b.key == f"{label}_{topic.id}")
+
+
+def test_suggested_topics_come_first(ready):
+    topic = ready.suggest_topic("Botnets")
+    ready.save_new(make_entry(topic_ids=[topic.id, "starter-ransomware"]), "text")
+    at = open_page(TOPICS_PAGE)
+    shown = words(at)
+    assert shown.index("Botnets") < shown.index("Ransomware") and "new" in shown
+    assert "Attacks that lock or steal data" in shown.replace("\\", "") and "1 entry" in shown and "0 entries" in shown
+    topic_button(at, "approve", topic).click().run()
+    assert ready.resolve_topic(topic.id).status == "active"
+
+
+def test_topic_can_be_renamed_and_described(ready):
+    topic = ready.add_topic("Botnets")
+    at = open_page(TOPICS_PAGE)
+    next(t for t in at.text_input if t.key == f"name_{topic.id}").input("Bot networks")
+    next(t for t in at.text_input if t.key == f"description_{topic.id}").input("Hijacked devices.")
+    topic_button(at, "save", topic).click().run()
+    assert not at.exception
+    changed = ready.resolve_topic(topic.id)
+    assert (changed.name, changed.description) == ("Bot networks", "Hijacked devices.")
+
+
+def test_name_in_use_offers_to_merge(ready):
+    topic = ready.add_topic("Ransom attacks")
+    ready.save_new(make_entry(topic_ids=[topic.id]), "text")
+    at = open_page(TOPICS_PAGE)
+    next(t for t in at.text_input if t.key == f"name_{topic.id}").input("ransomware")
+    topic_button(at, "save", topic).click().run()
+    assert ready.resolve_topic(topic.id).name == "Ransom attacks"
+    assert "already a topic called Ransomware" in words(at)
+    button(at, "Merge into Ransomware").click().run()
+    assert ready.resolve_topic(topic.id).name == "Ransomware"
+    library = open_page(LIBRARY)
+    assert list(library.dataframe[0].value["Topics"]) == ["Ransomware"]
+    assert "Ransom attacks" not in field(library.multiselect, "Topic").options
+
+
+def test_merging_says_what_it_affects(ready):
+    topic = ready.add_topic("Ransom attacks")
+    ready.save_new(make_entry(topic_ids=[topic.id]), "text")
+    at = open_page(TOPICS_PAGE)
+    box = next(s for s in at.selectbox if s.key == f"target_{topic.id}")
+    assert topic.id not in box.options
+    box.select("starter-ransomware").run()
+    assert "1 entry" in topic_button(at, "merge", topic).label
+    topic_button(at, "merge", topic).click().run()
+    assert ready.resolve_topic(topic.id).name == "Ransomware"
+
+
+def test_topic_can_be_added(ready):
+    at = open_page(TOPICS_PAGE)
+    field(at.text_input, "Name of the new topic").input("Botnets")
+    button(at, "Add topic").click().run()
+    assert not at.exception and "Botnets" in [t.name for t in ready.topics() if t.status == "active"]
+    field(at.text_input, "Name of the new topic").input("botnets")
+    button(at, "Add topic").click().run()
+    assert "already a topic called Botnets" in words(at)

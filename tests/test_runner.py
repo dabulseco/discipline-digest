@@ -194,3 +194,10 @@ def test_pasted_text_is_never_dropped_as_a_duplicate(env):
     env.queue.add_text(ARTICLE, "https://example.com/a")
     assert env.run() == 1
     assert len(env.store.scan().entries) == 2
+
+
+def test_added_topic_is_offered_to_the_models(env):
+    env.store.add_topic("Botnets")
+    env.queue.add_link("https://example.com/a")
+    env.run()
+    assert all("Botnets" in system for _, system, _ in env.llm.calls)

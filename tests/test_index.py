@@ -230,3 +230,11 @@ def test_index_from_plan_1_is_rebuilt(index_path, store, sample_entry):
     assert index.search() == []
     index.sync(store)
     assert ids(index.search()) == [sample_entry.id]
+
+
+def test_topic_counts_leave_out_deleted_entries(index, store):
+    for n in "ab":
+        store.save_new(make_entry(f"2026-12-25-{n * 8}", topic_ids=["starter-ransomware"]), "text")
+    store.set_deleted("2026-12-25-bbbbbbbb", True)
+    index.sync(store)
+    assert index.topic_counts() == {"starter-ransomware": 1}
