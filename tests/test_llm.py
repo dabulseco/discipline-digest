@@ -1,0 +1,129 @@
+import json
+
+import httpx
+import pytest
+from pydantic import BaseModel
+
+from cybernews.llm import BadModelOutput, OllamaLLM, OllamaUnavailable, text_models
+
+TAGS = [
+    {"name": "gemma4:12b-mlx", "size": 7, "capabilities": ["completion", "vision"], "details": {}},
+    {
+        "name": "gemma4:cloud",
+        "size": 1,
+        "capabilities": ["completion"],
+        "remote_host": "https://ollama.com",
+        "details": {"context_length": 262144},
+    },
+    {"name": "embeddinggemma-2:latest", "size": 1, "capabilities": ["embedding"], "details": {}},
+    {"name": "x/z-image-turbo:latest", "size": 1, "capabilities": ["image"], "details": {}},
+    {"name": "phonon:en", "size": 1, "capabilities": ["speech"], "details": {}},
+    {"name": "glm-ocr:latest", "size": 1, "capabilities": ["completion", "vision"], "details": {}},
+    {"name": "llama-guard3:8b", "size": 1, "capabilities": ["completion"], "details": {}},
+]
+
+
+class Small(BaseModel):
+    overview: str
+
+
+class FakeOllama:
+    def __init__(self):
+        self.replies, self.requests, self.tags = [], [], TAGS
+
+    @property
+    def calls(self):
+        return len(self.requests)
+
+    def __call__(self, request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": self.tags})
+        body = json.loads(request.content)
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={"capabilities": ["completion"], "model_info": {"gemma4.context_length": 4096}})
+        self.requests.append(body)
+        reply = self.replies.pop(0)
+        if isinstance(reply, int):
+            return httpx.Response(reply, json={"error": "sign in first"})
+        return httpx.Response(200, json={"message": {"content": reply}})
+
+    def llm(self):
+        return OllamaLLM(transport=httpx.MockTransport(self))
+
+
+@pytest.fixture
+def fake_ollama():
+    return FakeOllama()
+
+
+@pytest.fixture
+def models(fake_ollama):
+    return fake_ollama.llm().list_models()
+
+
+def call_small_schema(fake):
+    return fake.llm().chat_json("gemma4:12b-mlx", "Be exact.", "Summarize.", Small, 8192)
+
+
+def test_only_text_models_are_offered(models):
+    assert [m.name for m in text_models(models)] == ["gemma4:12b-mlx", "gemma4:cloud"]
+    assert "glm-ocr:latest" in [m.name for m in text_models(models, show_all=True)]
+    assert "phonon:en" not in [m.name for m in text_models(models, show_all=True)]
+
+
+def test_cloud_label(models):
+    local, cloud = models[0], models[1]
+    assert "cloud: article text leaves this computer" in cloud.label
+    assert local.label == "gemma4:12b-mlx"
+
+
+def test_context_length_comes_from_the_model(models):
+    assert models[0].context_length == 4096
+    assert models[1].context_length == 262144
+
+
+def test_older_ollama_without_capabilities_or_remote_host(fake_ollama):
+    fake_ollama.tags = [{"name": "gpt-oss:20b-cloud", "size": 1, "details": {}}]
+    [model] = fake_ollama.llm().list_models()
+    assert model.is_cloud and model.capabilities == ["completion"]
+
+
+def test_schema_goes_in_both_format_and_prompt(fake_ollama):
+    fake_ollama.replies = ['{"overview": "ok"}']
+    call_small_schema(fake_ollama)
+    [request] = fake_ollama.requests
+    assert request["format"] == Small.model_json_schema()
+    assert "overview" in request["messages"][0]["content"]
+    assert request["options"]["num_ctx"] == 8192
+
+
+def test_prose_reply_is_retried_once(fake_ollama):
+    fake_ollama.replies = ["**Incident Record**", '{"overview": "ok"}']
+    assert call_small_schema(fake_ollama).overview == "ok"
+    assert fake_ollama.calls == 2
+
+
+@pytest.mark.parametrize("reply", ['```json\n{"overview": "ok"}\n```', 'Here it is:\n{"overview": "ok"}\nDone.'])
+def test_json_wrapped_in_other_text_is_accepted(fake_ollama, reply):
+    fake_ollama.replies = [reply]
+    assert call_small_schema(fake_ollama).overview == "ok"
+
+
+def test_two_prose_replies_fail(fake_ollama):
+    fake_ollama.replies = ["no", "still no"]
+    with pytest.raises(BadModelOutput):
+        call_small_schema(fake_ollama)
+
+
+def test_model_error_is_explained(fake_ollama):
+    fake_ollama.replies = [401]
+    with pytest.raises(BadModelOutput, match="sign in first"):
+        call_small_schema(fake_ollama)
+
+
+def test_ollama_not_running():
+    def refuse(request):
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(OllamaUnavailable):
+        OllamaLLM(transport=httpx.MockTransport(refuse)).list_models()
