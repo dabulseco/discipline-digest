@@ -1,0 +1,225 @@
+"""Works through the queue. Run with: python -m cybernews.runner"""
+
+import logging
+import os
+import subprocess
+import sys
+import time
+import traceback
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from pydantic import TypeAdapter
+
+from .extract import Extracted, TooLittleText, Unreadable, extract
+from .fetch import FetchError, fetch
+from .jobs import Job, JobQueue
+from .llm import LLM, BadModelOutput, OllamaLLM, OllamaUnavailable
+from .models import Entry, Extraction, Topic
+from .pipeline import MergeFailed, NotEnoughDrafts, SummaryResult, summarize
+from .settings import Settings, app_dir, load_settings, model_problems
+from .store import FolderUnavailable, NewerFormat, NotUsable, Store
+from .urls import canonical_url
+
+log = logging.getLogger("cybernews")
+ORIGINS = {"link": "pasted link", "text": "pasted text", "pdf": "uploaded PDF"}
+EXTRACTED = TypeAdapter(Extracted)
+EXPECTED = (FetchError, TooLittleText, Unreadable, NotEnoughDrafts, MergeFailed, FolderUnavailable)
+
+
+def run_pending(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> int:
+    """Process everything that is waiting. Returns the number of new entries."""
+    with runner_lock() as mine:
+        if not mine:
+            return 0
+        queue.return_interrupted()
+        try:
+            problems = model_problems(settings, llm.list_models())
+        except (OllamaUnavailable, BadModelOutput) as e:
+            problems = [str(e)]
+        if problems:
+            queue.explain_waiting(" ".join(problems))
+            return 0
+        added = 0
+        while job := queue.claim_next():
+            try:
+                added += _process(job, store, queue, llm, settings)
+            except OllamaUnavailable as e:
+                queue.set_state(job.id, "waiting")
+                queue.explain_waiting(str(e))
+                break
+            except EXPECTED as e:
+                log.warning("Job %s needs attention: %s", job.id, type(e).__name__)
+                queue.set_state(job.id, "needs_attention", str(e))
+            except Exception as e:
+                # The error's own message may quote the article, so only its type and location are logged.
+                log.error("Job %s failed: %s\n%s", job.id, type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
+                queue.set_state(job.id, "needs_attention", f"Something unexpected went wrong ({type(e).__name__}).")
+        return added
+
+
+def _process(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> int:
+    entries = store.scan().entries
+    if any(e.id == job.entry_id for e in entries):  # saved just before an interruption
+        _finish(job, queue)
+        return 0
+    canonical = canonical_url(job.url) if job.url else None
+    if canonical and any(e.canonical_url == canonical and not e.deleted for e in entries):
+        _finish(job, queue, "This link is already in the collection.")
+        return 0
+
+    source = _read(job, queue)
+    queue.set_related(job.id, source.related_documents)
+    topics = [t for t in store.topics() if t.status != "merged"]
+    result = summarize(llm, source.text, settings, topics, lambda state: queue.set_state(job.id, state))
+    store.save_new(_entry(job, source, result, store, settings), source.text)
+    _finish(job, queue)
+    return 1
+
+
+def _finish(job: Job, queue: JobQueue, message: str | None = None) -> None:
+    queue.set_state(job.id, "done", message)
+    queue.discard_contents(job.id)
+
+
+def _read(job: Job, queue: JobQueue) -> Extracted:
+    cache = queue.source_cache(job.id)
+    if cache.exists():
+        return EXTRACTED.validate_json(cache.read_bytes())
+    if job.payload_path and job.payload_path.suffix == ".txt":
+        source = Extracted(text=job.payload_path.read_text(encoding="utf-8"))
+    elif job.payload_path:
+        source = extract(job.payload_path.read_bytes(), "application/pdf", None)
+    else:
+        page = fetch(job.url)
+        source = extract(page.body, page.content_type, page.url)
+    cache.write_bytes(EXTRACTED.dump_json(source))  # so that a retry does not download it again
+    return source
+
+
+def _entry(job: Job, source: Extracted, result: SummaryResult, store: Store, settings: Settings) -> Entry:
+    now, final = datetime.now(timezone.utc), result.final
+    shared = final.model_dump(exclude={"topics", "suggested_topic", "title", "publisher", "published_on"})
+    return Entry(
+        **shared,
+        id=job.entry_id,
+        created_at=now,
+        updated_at=now,
+        retrieved_at=now,
+        title=final.title.strip() or source.title or job.label,
+        url=job.url,
+        canonical_url=canonical_url(job.url) if job.url else None,
+        # What the page itself states beats what a model read.
+        publisher=source.publisher or final.publisher,
+        published_on=source.published_on or final.published_on,
+        origin=ORIGINS[job.kind],
+        topic_ids=[t.id for t in _topics(final, store)],
+        drafts=result.drafts,
+        primary_model=settings.primary_model,
+    )
+
+
+def _topics(final: Extraction, store: Store) -> list[Topic]:
+    known = {t.name.lower(): t for t in store.topics()}
+    chosen = [store.resolve_topic(known[n].id) for name in final.topics if (n := name.strip().lower()) in known]
+    if not chosen and final.suggested_topic:
+        chosen = [store.suggest_topic(final.suggested_topic)]
+    return list({t.id: t for t in chosen}.values())
+
+
+# One runner per machine. The operating system releases the lock if the runner crashes.
+
+
+@contextmanager
+def runner_lock() -> Iterator[bool]:
+    with open(app_dir() / "runner.lock", "a+b") as file:
+        mine = False
+        for attempt in range(5):
+            if mine := _try_lock(file):
+                break
+            time.sleep(0.05)
+        try:
+            yield mine
+        finally:
+            if mine:
+                _unlock(file)
+
+
+def is_running() -> bool:
+    with runner_lock() as free:
+        return not free
+
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _try_lock(file) -> bool:
+        file.seek(0)
+        try:
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+
+    def _unlock(file) -> None:
+        file.seek(0)
+        msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(file) -> bool:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+    def _unlock(file) -> None:
+        fcntl.flock(file, fcntl.LOCK_UN)
+
+
+def start_in_background() -> None:
+    """Start a runner that carries on if the app is closed."""
+    logs = app_dir() / "logs"
+    logs.mkdir(exist_ok=True)
+    detached = (
+        {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+        if sys.platform == "win32"
+        else {"start_new_session": True}
+    )
+    with open(logs / "runner-output.log", "ab") as output:
+        subprocess.Popen(
+            [sys.executable, "-m", "cybernews.runner"],
+            cwd=Path(__file__).parent.parent,
+            env={**os.environ, "PYTHONUTF8": "1"},
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=output,
+            **detached,
+        )
+
+
+def main() -> None:
+    logs = app_dir() / "logs"
+    logs.mkdir(exist_ok=True)
+    logging.basicConfig(
+        filename=logs / "runner.log", encoding="utf-8", level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    settings, queue = load_settings(), JobQueue(app_dir() / "queue.sqlite")
+    if settings.folder is None:
+        queue.explain_waiting("Choose a shared folder in Settings.")
+        return
+    try:
+        store = Store.open(settings.folder)
+    except (FolderUnavailable, NotUsable, NewerFormat) as e:
+        queue.explain_waiting(str(e), "needs_attention")
+        return
+    log.info("Added %d entries", run_pending(store, queue, OllamaLLM(settings.ollama_host), settings))
+
+
+if __name__ == "__main__":
+    main()
