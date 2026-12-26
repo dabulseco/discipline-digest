@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import streamlit as st
 from pydantic import ValidationError
 
@@ -16,6 +18,14 @@ from cybernews.settings import (
     suggest_folders,
 )
 from cybernews.store import FolderUnavailable, NewerFormat, NotUsable, Store, collection_id, inspect_folder
+
+
+def has_profile(folder: Path) -> bool:
+    try:
+        return Store.open(folder).profile is not None
+    except (FolderUnavailable, NotUsable, NewerFormat):
+        return False
+
 
 settings = ui.current()
 st.title("Settings")
@@ -80,12 +90,19 @@ if st.button("Use this folder", type="primary"):
         )
     else:
         try:
+            was_about_something_else = bool(settings.folder and has_profile(settings.folder))
             opened = Store.create(folder, folder.name) if state == "empty" else Store.open(folder)
         except (FolderUnavailable, NotUsable, NewerFormat) as e:
             st.error(ui.plain(str(e)))
         else:
             valid_link = link if is_drive_folder_link(link) else None
-            save_settings(settings.model_copy(update={"folder": folder, "drive_link": valid_link} | ({"name": opened.name} if opened.profile else {})))
+            changes = {"folder": folder, "drive_link": valid_link}
+            if not settings.folder or collection_id(settings.folder) != collection_id(folder):
+                if opened.profile:
+                    changes["name"] = opened.name
+                elif was_about_something_else:
+                    changes["name"] = Settings().name
+            save_settings(settings.model_copy(update=changes))
             st.session_state.folder_saved = "created" if state == "empty" else "opened"
             st.rerun()
 

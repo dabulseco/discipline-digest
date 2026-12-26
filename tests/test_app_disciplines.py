@@ -193,3 +193,19 @@ def test_first_folder_chosen_may_be_a_shared_discipline(tmp_path, app_env):  # n
     field(at.text_input, "Folder on this computer").input(str(folder))
     button(at, "Use this folder").click().run()
     assert (load_settings().name, load_settings().folder) == ("Biology", folder)
+
+
+def test_saving_the_same_folder_again_keeps_a_changed_name(bio):
+    save_settings(load_settings(bio.key).model_copy(update={"name": "Life sciences"}))
+    button(open_page(SETTINGS, **{"in": bio.key}), "Use this folder").click().run()
+    assert load_settings(bio.key).name == "Life sciences"
+
+
+def test_name_follows_a_switch_back_to_cybersecurity(tmp_path, app_env):  # noqa: F811
+    for name, profile in (("bio", BIOLOGY), ("news", None)):
+        (tmp_path / name).mkdir()
+        Store.create(tmp_path / name, name, profile, {})
+        at = open_page(SETTINGS)
+        field(at.text_input, "Folder on this computer").input(str(tmp_path / name))
+        button(at, "Use this folder").click().run()
+    assert load_settings().name == "Cybersecurity"
