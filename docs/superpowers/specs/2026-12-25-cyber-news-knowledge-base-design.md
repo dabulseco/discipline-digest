@@ -72,6 +72,7 @@ Background worker -+         |--> shared Drive folder (JSON + text; the record)
   topics/<id>.json           one topic
   incidents/<id>.json        one real-world incident
   briefs/<id>.json           one version of one brief
+  briefs/<id> <title> v<n>.docx, .html   copies to use elsewhere; made once and never overwritten
 ```
 
 Ids are the date plus a random suffix, for example `2026-12-25-a1b2c3d4`.

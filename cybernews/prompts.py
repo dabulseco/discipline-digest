@@ -81,7 +81,8 @@ that make sense on their own, with the numbers of the entries it relies on in "s
 - Use only the numbered entries. Do not add outside knowledge or guesses.
 - Every point needs at least one entry number, except in gaps. Give entry numbers, not event numbers, \
 and do not write them in the text: say "Example News reports", not "Entry 1 reports".
-- "Published" is when a report came out, not when the event happened. Date an event only if the report itself does.
+- "Published" is when a report came out, not when the event happened. Date an event only if the report itself does. \
+If it gives a date without a year, leave the year out.
 - Copy figures, names and dates exactly as the entries give them. Do not calculate new figures.
 - Entries inside one <event> report the same event. Count it once, however many entries it has.
 - Entries of kind "standard" are learning standards, not events. Use them only in learning_standards.
@@ -114,3 +115,22 @@ def brief_merge() -> str:
         "- Check each point against the entries you are given. Correct or leave out anything they contradict.\n"
         "- Merge points that say the same thing, and keep all of their entry numbers."
     )
+
+
+BRIEF_SUMMARY = "You write the executive summary of a finished brief."
+
+
+def brief_summary() -> str:
+    return f"""{BRIEF} {BRIEF_SUMMARY}
+{SAFETY}
+
+You get the finished points of the brief and the entries they rely on. Write one detailed paragraph of 8 to 12 sentences, \
+200 to 300 words in all, for a reader who may read nothing else. Give it as a list of sentences that read well one after another.
+- Start with the most important conclusion about the subject. Then cover the main events with who was affected, what \
+happened and the key figures; what they have in common and what changed; where sources disagree; and what is not known.
+- Mention learning standards at the end if the brief has any. Skip whatever the brief has nothing about.
+- Use only what the points and entries say. Do not add outside knowledge, guesses or advice.
+- Copy figures, names and dates exactly. Do not calculate or count anything, including events and reports.
+- "Published" is when a report came out, not when the event happened. If a date is given without a year, leave the year out.
+- Name a source by its publisher, such as "Example News reports", never as "an entry" or "a report in the collection".
+- Give the numbers of the entries that each sentence relies on in "sources", and do not write them in the text."""

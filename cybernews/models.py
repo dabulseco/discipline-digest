@@ -183,6 +183,7 @@ class BriefRequest(BaseModel):
 class Brief(BriefRequest):
     format_version: int = FORMAT_VERSION
     created_at: Moment
+    executive_summary: list[BriefPoint] = Field(default_factory=list)  # the sentences of one paragraph
     sections: dict[str, list[BriefPoint]]
     sources: list[BriefSource]
     draft_models: list[str]

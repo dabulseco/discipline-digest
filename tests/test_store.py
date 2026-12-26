@@ -16,7 +16,7 @@ from cybernews.store import (
     TopicNameTaken,
     inspect_folder,
 )
-from tests.conftest import NOW
+from tests.conftest import NOW, make_brief
 
 STARTERS = {
     "Ransomware",
@@ -387,3 +387,13 @@ def test_settling_twice_at_once_happens_once(store, sample_entry, monkeypatch):
     monkeypatch.setattr(store, "_replace", lambda *args: (time.sleep(0.1), original(*args)))
     at_the_same_time(lambda: store.settle(a, b))
     assert store.load(a.id).title == "A's title" and store.load(a.id).revision == 3
+
+
+def test_changed_copy_of_a_brief_is_never_overwritten(store):
+    brief = make_brief()
+    [word, page] = store.save_documents(brief)
+    word.write_bytes(b"my changes")
+    page.unlink()
+    assert store.save_documents(brief) == store.documents(brief) == [word, page]
+    assert word.read_bytes() == b"my changes" and page.exists()
+    assert store.documents(make_brief(id="2026-12-25-ffffffff")) == []

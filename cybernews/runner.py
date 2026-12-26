@@ -24,7 +24,7 @@ from .incidents import file_entry, possible
 from .index import Index
 from .jobs import Job, JobQueue
 from .llm import LLM, BadModelOutput, ModelMissing, OllamaLLM, OllamaUnavailable
-from .models import BriefRequest, Entry, Extraction, Topic
+from .models import Brief, BriefRequest, Entry, Extraction, Topic
 from .pipeline import MergeFailed, NotEnoughDrafts, SummaryResult, check_passages, date_in_source, summarize
 from .settings import Settings, app_dir, load_settings, model_problems
 from .store import FolderUnavailable, NewerFormat, NotUsable, RevisionConflict, Store
@@ -157,8 +157,8 @@ def _add_entry(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Sett
 
 
 def _write_brief(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> None:
-    if any(b.id == job.entry_id for b in store.briefs()):  # saved just before an interruption
-        return _finish(job, queue)
+    if saved := next((b for b in store.briefs() if b.id == job.entry_id), None):  # just before an interruption
+        return _finish(job, queue, _save_copies(saved, store))
     request = BriefRequest.model_validate_json(job.payload_path.read_text(encoding="utf-8"))
     incidents = store.resolved_incidents()
     entries = [
@@ -173,7 +173,16 @@ def _write_brief(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Se
     # Numbered now, because another version may have been written since this one was asked for.
     brief.version = max((b.version for b in store.briefs() if b.series_id == brief.series_id), default=0) + 1
     store.save_brief(brief)
-    _finish(job, queue)
+    _finish(job, queue, _save_copies(brief, store))
+
+
+def _save_copies(brief: Brief, store: Store) -> str | None:
+    """The brief is safe already, so a problem here is only mentioned."""
+    try:
+        store.save_documents(brief)
+    except FolderUnavailable as e:
+        log.warning("Could not save the Word file and web page of a brief")
+        return f"The brief is saved, but its Word file and web page are not. {e}"
 
 
 def _group(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> None:
