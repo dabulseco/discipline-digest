@@ -53,3 +53,20 @@ def test_a_job_can_be_removed(queue):
     job = queue.add_text("some text")
     queue.remove(job.id)
     assert queue.all() == [] and not job.payload_path.exists()
+
+
+def test_entry_is_queued_once_for_reading_again(queue, sample_entry):
+    job = queue.add_reread(sample_entry, download=True)
+    assert (job.kind, job.entry_id, job.url) == ("reread_page", sample_entry.id, sample_entry.url)
+    assert queue.add_reread(sample_entry, download=False).id == job.id
+    assert queue.add_link(sample_entry.url).id != job.id
+    queue.set_state(job.id, "done")
+    assert queue.add_reread(sample_entry, download=False).kind == "reread_text"
+
+
+def test_a_job_that_has_started_cannot_be_removed(queue):
+    job = queue.add_link("https://example.com/a")
+    queue.claim_next()
+    assert not queue.remove(job.id) and queue.get(job.id)
+    queue.return_interrupted()
+    assert queue.remove(job.id) and queue.all() == []

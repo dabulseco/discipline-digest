@@ -13,20 +13,21 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
+from .edits import replace_reading
 from .extract import Extracted, TooLittleText, Unreadable, extract
 from .fetch import FetchError, fetch
 from .jobs import Job, JobQueue
 from .llm import LLM, BadModelOutput, OllamaLLM, OllamaUnavailable
 from .models import Entry, Extraction, Topic
-from .pipeline import MergeFailed, NotEnoughDrafts, SummaryResult, summarize
+from .pipeline import MergeFailed, NotEnoughDrafts, SummaryResult, check_passages, summarize
 from .settings import Settings, app_dir, load_settings, model_problems
-from .store import FolderUnavailable, NewerFormat, NotUsable, Store
+from .store import FolderUnavailable, NewerFormat, NotUsable, RevisionConflict, Store
 from .urls import canonical_url
 
 log = logging.getLogger("cybernews")
 ORIGINS = {"link": "pasted link", "text": "pasted text", "pdf": "uploaded PDF"}
 EXTRACTED = TypeAdapter(Extracted)
-EXPECTED = (FetchError, TooLittleText, Unreadable, NotEnoughDrafts, MergeFailed, FolderUnavailable)
+EXPECTED = (FetchError, TooLittleText, Unreadable, NotEnoughDrafts, MergeFailed, FolderUnavailable, NewerFormat, RevisionConflict)
 
 
 def run_pending(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> int:
@@ -45,7 +46,10 @@ def run_pending(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> 
         added = 0
         while job := queue.claim_next():
             try:
-                added += _process(job, store, queue, llm, settings)
+                if job.kind.startswith("reread"):
+                    _read_again(job, store, queue, llm, settings)
+                else:
+                    added += _add_entry(job, store, queue, llm, settings)
             except OllamaUnavailable as e:
                 queue.set_state(job.id, "waiting")
                 queue.explain_waiting(str(e))
@@ -60,7 +64,7 @@ def run_pending(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> 
         return added
 
 
-def _process(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> int:
+def _add_entry(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> int:
     entries = store.scan().entries
     if any(e.id == job.entry_id for e in entries):  # saved just before an interruption
         _finish(job, queue)
@@ -73,11 +77,51 @@ def _process(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settin
 
     source = _read(job, queue)
     queue.set_related(job.id, source.related_documents)
-    topics = [t for t in store.topics() if t.status != "merged"]
-    result = summarize(llm, source.text, settings, topics, lambda state: queue.set_state(job.id, state))
+    result = _summarize(job, source, store, queue, llm, settings)
     store.save_new(_entry(job, source, result, store, settings), source.text)
     _finish(job, queue)
     return 1
+
+
+def _read_again(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> None:
+    """Nothing is saved unless the whole reading works. Running this twice is harmless."""
+
+    def current() -> Entry | None:
+        try:
+            entry = store.load(job.entry_id)
+        except KeyError:
+            return None
+        return None if entry.deleted else entry
+
+    if (entry := current()) is None:
+        return _finish(job, queue, "This entry was deleted, so it was not read again.")
+    if job.kind == "reread_page":
+        source = _read(job, queue)
+        queue.set_related(job.id, source.related_documents)
+    else:
+        stated = {"title": entry.title, "publisher": entry.publisher, "published_on": entry.published_on}
+        source = Extracted(text=store.source_text(entry.id), **stated)
+    result = _summarize(job, source, store, queue, llm, settings)
+    new = _entry(job, source, result, store, settings)
+    for attempt in range(3):  # someone may be editing the entry
+        if (entry := current()) is None:
+            return _finish(job, queue, "This entry was deleted, so it was not read again.")
+        updated = replace_reading(entry, new)
+        check_passages(updated, source.text)
+        try:
+            store.update(updated, source.text if job.kind == "reread_page" else None)
+        except RevisionConflict:
+            if attempt == 2:
+                raise
+        else:
+            return _finish(job, queue)
+
+
+def _summarize(
+    job: Job, source: Extracted, store: Store, queue: JobQueue, llm: LLM, settings: Settings
+) -> SummaryResult:
+    topics = [t for t in store.topics() if t.status != "merged"]
+    return summarize(llm, source.text, settings, topics, lambda state: queue.set_state(job.id, state))
 
 
 def _finish(job: Job, queue: JobQueue, message: str | None = None) -> None:
@@ -115,7 +159,7 @@ def _entry(job: Job, source: Extracted, result: SummaryResult, store: Store, set
         title=source.title or final.title.strip() or job.label,
         publisher=source.publisher or final.publisher,
         published_on=source.published_on or final.published_on,
-        origin=ORIGINS[job.kind],
+        origin=ORIGINS.get(job.kind, ""),
         topic_ids=[t.id for t in _topics(final, store)],
         drafts=result.drafts,
         primary_model=settings.primary_model,

@@ -2,10 +2,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from cybernews import runner
+from cybernews import prompts, runner
+from cybernews.edits import apply_edits
 from cybernews.extract import Extracted
 from cybernews.fetch import Fetched, FetchError
 from cybernews.jobs import JobQueue
+from cybernews.models import KeyFact
 from tests.conftest import FakeLLM, make_entry, make_extraction
 from tests.test_extract import fixture, pdf, WORDS
 
@@ -201,3 +203,99 @@ def test_added_topic_is_offered_to_the_models(env):
     env.queue.add_link("https://example.com/a")
     env.run()
     assert all("Botnets" in system for _, system, _ in env.llm.calls)
+
+
+@pytest.fixture
+def saved(env):
+    entry = make_entry(title="Page title", organizations=["Old"])
+    env.store.save_new(entry, "The old text. " * 60)
+    env.llm.final = make_extraction(title="Model title", organizations=["New"])
+    return entry
+
+
+def files(store, entry):
+    return [(store.path / sub / f"{entry.id}{end}").read_bytes() for sub, end in (("items", ".json"), ("sources", ".md"))]
+
+
+@pytest.mark.parametrize("download", [True, False])
+def test_reading_again_updates_the_entry(env, saved, download):
+    job = env.queue.add_reread(saved, download)
+    env.run()
+    assert env.queue.get(job.id).state == "done"
+    [entry] = env.store.scan().entries
+    assert (entry.id, entry.revision, entry.organizations) == (saved.id, 2, ["New"])
+    assert (entry.origin, entry.url) == (saved.origin, saved.url)
+    assert ("No grades were lost" in env.store.source_text(saved.id)) == download
+    if not download:
+        assert env.fetched == [] and entry.title == "Page title"  # a stated title beats a model's
+
+
+@pytest.mark.parametrize("problem", ["blocked", "drafts"])
+def test_failed_reading_again_leaves_the_entry_alone(env, saved, problem):
+    if problem == "blocked":
+        saved = env.store.update(saved.model_copy(update={"url": "https://example.com/blocked"}))
+    else:
+        env.llm.fail("m1", "m2")
+    before = files(env.store, saved)
+    job = env.queue.add_reread(saved, download=True)
+    env.run()
+    assert env.queue.get(job.id).state == "needs_attention" and files(env.store, saved) == before
+
+
+def during_merge(env, action):
+    original = env.llm.chat_json
+
+    def chat_json(model, system, user, schema, num_ctx):
+        if system.startswith(prompts.MERGE):
+            action()
+        return original(model, system, user, schema, num_ctx)
+
+    env.llm.chat_json = chat_json
+
+
+def test_edit_made_while_reading_again_survives(env, saved):
+    during_merge(env, lambda: env.store.update(apply_edits(saved, {"organizations": ["Mine"]})))
+    env.queue.add_reread(saved, download=False)
+    env.run()
+    entry = env.store.load(saved.id)
+    assert (entry.organizations, entry.revision, len(entry.drafts)) == (["Mine"], 3, 3)
+
+
+def test_edit_saved_at_the_last_moment_survives(env, saved, monkeypatch):
+    original, calls = env.store.update, []
+
+    def update(entry, source_text=None):
+        if not calls:
+            calls.append(1)
+            original(apply_edits(env.store.load(saved.id), {"organizations": ["Mine"]}))
+        return original(entry, source_text)
+
+    monkeypatch.setattr(env.store, "update", update)
+    env.queue.add_reread(saved, download=False)
+    env.run()
+    assert env.store.load(saved.id).organizations == ["Mine"] and env.store.load(saved.id).revision == 3
+
+
+def test_entry_deleted_while_reading_again_stays_deleted(env, saved):
+    during_merge(env, lambda: env.store.set_deleted(saved.id, True))
+    job = env.queue.add_reread(saved, download=True)
+    env.run()
+    assert env.store.load(saved.id).deleted and env.store.load(saved.id).revision == 2
+    assert env.store.source_text(saved.id).startswith("The old text.")
+    assert "deleted" in env.queue.get(job.id).message and env.queue.get(job.id).state == "done"
+
+
+def test_interrupted_reading_again_leaves_one_entry(env, saved):
+    env.queue.add_reread(saved, download=False)
+    env.crash_after_save()
+    env.run()
+    assert len(env.store.scan().entries) == 1 and env.queue.all()[0].state == "done"
+
+
+def test_edited_facts_are_checked_against_the_new_text(env, saved):
+    fact = KeyFact(statement="Edited", passage="The old text.", passage_found=True)
+    saved = env.store.update(apply_edits(saved, {"summary.key_facts": [fact]}))
+    env.queue.add_reread(saved, download=True)
+    env.run()
+    [fact] = env.store.load(saved.id).summary.key_facts
+    assert fact.statement == "Edited" and not fact.passage_found

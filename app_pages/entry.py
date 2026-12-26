@@ -4,7 +4,7 @@ from datetime import date
 
 import streamlit as st
 
-from cybernews import ui
+from cybernews import runner, ui
 from cybernews.edits import apply_edits, differences, get
 from cybernews.export import topic_names
 from cybernews.index import Index
@@ -81,6 +81,11 @@ def show_details(entry: Entry, store: Store) -> None:
             st.button("Restore", icon=":material/undo:", on_click=set_deleted, args=(store, entry, False))
         else:
             st.button("Edit", icon=":material/edit:", on_click=start_editing, args=(entry,))
+            with st.popover("Read again", icon=":material/refresh:"):
+                st.markdown("The models chosen in Settings will write this entry again. Anything you edited stays as it is.")
+                if entry.url:
+                    st.button("Download the page again", on_click=read_again, args=(entry, True))
+                st.button("Use the saved text", on_click=read_again, args=(entry, False))
             st.button("Delete", icon=":material/delete:", on_click=set_deleted, args=(store, entry, True))
     if entry.deleted:
         st.warning("This entry is deleted.")
@@ -108,6 +113,12 @@ def show_details(entry: Entry, store: Store) -> None:
                     show_labels(draft.output)
                 else:
                     st.warning(ui.plain(draft.error or "This draft failed."))
+
+
+def read_again(entry: Entry, download: bool) -> None:
+    ui.get_queue().add_reread(entry, download)
+    runner.start_in_background()
+    st.toast("Reading it again. The Add page shows progress.")
 
 
 # Editing

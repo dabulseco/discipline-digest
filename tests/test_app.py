@@ -439,3 +439,34 @@ def test_topic_can_be_added(ready):
     field(at.text_input, "Name of the new topic").input("botnets")
     button(at, "Add topic").click().run()
     assert "already a topic called Botnets" in words(at)
+
+
+def test_entry_can_be_read_again(ready, app_env):
+    linked, pasted = make_entry("2026-12-25-aaaaaaaa"), make_entry("2026-12-25-bbbbbbbb", url=None, canonical_url=None)
+    for e in (linked, pasted):
+        ready.save_new(e, "text")
+    at = open_page(LIBRARY, entry=pasted.id)
+    assert not any(b.label.startswith("Download the page") for b in at.button)
+    assert button(at, "Use the saved text")
+    at = open_page(LIBRARY, entry=linked.id)
+    button(at, "Download the page again").click().run()
+    assert not at.exception and app_env.started
+    assert [(j.kind, j.entry_id) for j in ui.get_queue().all()] == [("reread_page", linked.id)]
+
+
+def test_failed_reading_again_has_no_paste_box(ready, sample_entry):
+    queue = ui.get_queue()
+    queue.set_state(queue.add_reread(sample_entry, True).id, "needs_attention", "Blocked.")
+    at = open_page("app_pages/add.py")
+    assert button(at, "Retry") and button(at, "Remove")
+    assert not any(a.label.startswith("Paste the text instead") for a in at.text_area)
+
+
+def test_waiting_job_can_be_removed(ready):
+    queue = ui.get_queue()
+    first, second = queue.add_link("https://example.com/1"), queue.add_link("https://example.com/2")
+    queue.claim_next()
+    at = open_page("app_pages/add.py")
+    assert [b.key for b in at.button if b.label == "Remove"] == [f"remove_{second.id}"]
+    button(at, "Remove").click().run()
+    assert [j.id for j in ui.get_queue().all()] == [first.id]

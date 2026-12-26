@@ -1,7 +1,7 @@
 import streamlit as st
 
 from cybernews import runner, ui
-from cybernews.jobs import ACTIVE, Job
+from cybernews.jobs import ACTIVE, ADDS_ENTRY, Job
 from cybernews.settings import load_settings
 from cybernews.urls import canonical_url, is_link, parse_lines
 
@@ -106,11 +106,16 @@ def show(job: Job) -> None:
         st.caption(STATES[job.state])
         if job.message:
             st.text(job.message)
-        if job.state == "needs_attention":
+        stuck = job.state == "needs_attention"
+        can_paste = stuck and job.kind in ADDS_ENTRY
+        if can_paste:
             st.text_area("Paste the text instead", key=f"text_{job.id}", height=100)
+        if stuck or job.state == "waiting":
             with st.container(horizontal=True):
-                st.button("Use this text", key=f"use_{job.id}", on_click=use_text, args=(job.id,))
-                st.button("Retry", key=f"retry_{job.id}", on_click=retry, args=(job.id,))
+                if can_paste:
+                    st.button("Use this text", key=f"use_{job.id}", on_click=use_text, args=(job.id,))
+                if stuck:
+                    st.button("Retry", key=f"retry_{job.id}", on_click=retry, args=(job.id,))
                 st.button("Remove", key=f"remove_{job.id}", on_click=queue.remove, args=(job.id,))
         if job.related_documents:
             st.markdown("This page links to standards documents. Add them too?")

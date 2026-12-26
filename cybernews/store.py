@@ -117,13 +117,15 @@ class Store:
         self._write(self.path / "sources" / f"{entry.id}.md", source_text)
         self._write_entry(entry)
 
-    def update(self, entry: Entry) -> Entry:
+    def update(self, entry: Entry, source_text: str | None = None) -> Entry:
         if entry.format_version > FORMAT_VERSION:
             raise NewerFormat("This entry was written by a newer version of the app.")
         current = self.load(entry.id)
         if current.revision != entry.revision:
             raise RevisionConflict(current)
         updated = entry.model_copy(update={"revision": entry.revision + 1, "updated_at": _now()})
+        if source_text is not None:
+            self._write(self.path / "sources" / f"{entry.id}.md", source_text)
         self._write_entry(updated)
         return updated
 

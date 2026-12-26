@@ -9,10 +9,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from .models import new_id
+from .models import Entry, new_id
 from .urls import canonical_url
 
 JobState = Literal["waiting", "reading", "summarizing", "merging", "done", "needs_attention"]
+JobKind = Literal["link", "text", "pdf", "reread_page", "reread_text"]
+ADDS_ENTRY = ("link", "text", "pdf")
 ACTIVE = ("reading", "summarizing", "merging")
 COLUMNS = "id, entry_id, kind, label, url, payload_path, state, message, related_documents, created_at, updated_at"
 
@@ -21,7 +23,7 @@ COLUMNS = "id, entry_id, kind, label, url, payload_path, state, message, related
 class Job:
     id: str
     entry_id: str
-    kind: Literal["link", "text", "pdf"]
+    kind: JobKind
     label: str
     url: str | None
     payload_path: Path | None
@@ -58,6 +60,17 @@ class JobQueue:
 
     def add_pdf(self, data: bytes, filename: str) -> Job:
         return self._add("pdf", filename, None, data, ".pdf")
+
+    def add_reread(self, entry: Entry, download: bool) -> Job:
+        """Read an entry again, from its web page or from the text saved with it."""
+        with self._db() as db:
+            row = db.execute(
+                "SELECT id FROM jobs WHERE entry_id = ? AND state != 'done' AND kind LIKE 'reread%'", (entry.id,)
+            ).fetchone()
+        if row:
+            return self.get(row[0])
+        kind = "reread_page" if download else "reread_text"
+        return self._add(kind, f"Read again: {entry.title}", entry.url, entry_id=entry.id)
 
     def attach_text(self, id: str, text: str) -> None:
         """Use pasted text in place of a page that could not be read."""
@@ -113,13 +126,25 @@ class JobQueue:
         for path in self._payloads.glob(f"{id}.*"):
             path.unlink(missing_ok=True)
 
-    def remove(self, id: str) -> None:
+    def remove(self, id: str) -> bool:
+        """False if work on it has started."""
         with self._db() as db:
-            db.execute("DELETE FROM jobs WHERE id = ?", (id,))
-        self.discard_contents(id)
+            removed = db.execute(f"DELETE FROM jobs WHERE id = ? AND state NOT IN {ACTIVE}", (id,)).rowcount > 0
+        if removed:
+            self.discard_contents(id)
+        return removed
 
-    def _add(self, kind: str, label: str, url: str | None, data: bytes | None = None, suffix: str = "") -> Job:
+    def _add(
+        self,
+        kind: JobKind,
+        label: str,
+        url: str | None,
+        data: bytes | None = None,
+        suffix: str = "",
+        entry_id: str | None = None,
+    ) -> Job:
         id, now = new_id(), _now()
+        canonical = canonical_url(url) if url and kind in ADDS_ENTRY else None  # used to spot a link added twice
         path = None
         if data is not None:
             path = self._payloads / f"{id}{suffix}"
@@ -128,7 +153,7 @@ class JobQueue:
             db.execute(
                 """INSERT INTO jobs (id, entry_id, kind, label, url, canonical, payload_path, state,
                    related_documents, created_at, updated_at) VALUES (?,?,?,?,?,?,?,'waiting','[]',?,?)""",
-                (id, new_id(), kind, label, url, canonical_url(url) if url else None, str(path) if path else None, now, now),
+                (id, entry_id or new_id(), kind, label, url, canonical, str(path) if path else None, now, now),
             )
         return self.get(id)
 

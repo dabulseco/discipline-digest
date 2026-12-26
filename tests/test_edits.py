@@ -1,7 +1,8 @@
 import pytest
 
-from cybernews.edits import apply_edits, differences
+from cybernews.edits import apply_edits, differences, replace_reading
 from cybernews.models import KeyFact
+from tests.conftest import make_entry
 
 
 def test_only_real_changes_are_marked_as_edited(sample_entry):
@@ -40,3 +41,16 @@ def test_differences_lists_only_editable_fields(sample_entry):
         ("title", sample_entry.title, "Other"),
         ("summary.overview", sample_entry.summary.overview, "Changed"),
     ]
+
+
+def test_reading_again_keeps_what_the_user_changed(sample_entry):
+    mine = apply_edits(sample_entry, {"title": "Mine", "user_notes": "Note", "summary.lessons": ["My lesson"]})
+    mine = mine.model_copy(update={"incident_id": "i1"})
+    new = make_entry("other", title="New", publisher="New publisher", origin="x", primary_model="m9")
+    new.summary.overview, new.summary.lessons, new.summary.disagreements = "New overview", ["New"], ["d"]
+    result = replace_reading(mine, new)
+    assert (result.title, result.publisher, result.primary_model) == ("Mine", "New publisher", "m9")
+    assert (result.summary.overview, result.summary.lessons) == ("New overview", ["My lesson"])
+    assert result.summary.disagreements == ["d"]
+    assert (result.user_notes, result.incident_id, result.edited_fields) == ("Note", "i1", mine.edited_fields)
+    assert (result.id, result.created_at, result.origin, result.revision) == (mine.id, mine.created_at, mine.origin, 1)

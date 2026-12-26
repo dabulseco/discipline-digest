@@ -10,7 +10,7 @@ from datetime import date, datetime, timezone
 
 from . import prompts
 from .llm import LLM, BadModelOutput, ModelInfo, PromptTooLong
-from .models import Draft, Extraction, Topic
+from .models import Draft, Entry, Extraction, Topic
 from .settings import Settings
 
 MAX_CONTEXT = 32768
@@ -61,7 +61,7 @@ def summarize(
         raise MergeFailed(drafts, str(e)) from e
 
     for output in [final, *(d.output for d in good)]:
-        _check_passages(output, source)
+        check_passages(output, source)
         if output.published_on and not date_in_source(output.published_on, source):
             output.published_on = None
     return SummaryResult(final, drafts)
@@ -225,7 +225,7 @@ def date_in_source(day: date, source: str) -> bool:
     return any(re.search(rf"(?<!\d){form}(?!\d)", source, re.IGNORECASE) for form in forms)
 
 
-def _check_passages(output: Extraction, source: str) -> None:
+def check_passages(output: Extraction | Entry, source: str) -> None:
     whole = _plain(source)
     pieces = PAGE.split(source)
     pages = [(int(n), _plain(text)) for n, text in zip(pieces[1::2], pieces[2::2])]
