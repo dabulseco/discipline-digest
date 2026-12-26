@@ -1,5 +1,6 @@
 """The shared folder: the only permanent record of the collection."""
 
+import hashlib
 import json
 import os
 import secrets
@@ -178,12 +179,30 @@ class Store:
         return topic
 
     def resolve_topic(self, id: str) -> Topic:
+        return self.resolved_topics()[id]
+
+    def resolved_topics(self) -> dict[str, Topic]:
+        """Every topic id, with the topic it now stands for."""
         topics = {t.id: t for t in self.topics()}
-        topic, seen = topics[id], {id}
-        while topic.merged_into in topics and topic.merged_into not in seen:
-            topic = topics[topic.merged_into]
-            seen.add(topic.id)
-        return topic
+        resolved = {}
+        for id, topic in topics.items():
+            seen = {id}
+            while topic.merged_into in topics and topic.merged_into not in seen:
+                topic = topics[topic.merged_into]
+                seen.add(topic.id)
+            resolved[id] = topic
+        return resolved
+
+    def fingerprint(self) -> str:
+        """Changes whenever an entry or topic file does."""
+        self._require_folder()
+        files = [
+            (p.parent.name, p.name, s.st_mtime_ns, s.st_size)
+            for folder in ("items", "topics")
+            for p in (self.path / folder).glob("*.json")
+            if (s := _stat(p))
+        ]
+        return f"{self.path}:{hashlib.sha256(repr(sorted(files)).encode()).hexdigest()}"
 
     # Files
 
@@ -208,6 +227,13 @@ def _read_entry(path: Path) -> Entry | None:
     try:
         return Entry.model_validate_json(path.read_text(encoding="utf-8"))
     except (OSError, ValidationError, UnicodeDecodeError):
+        return None
+
+
+def _stat(path: Path) -> os.stat_result | None:
+    try:
+        return path.stat()
+    except OSError:
         return None
 
 

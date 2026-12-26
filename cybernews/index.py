@@ -1,0 +1,191 @@
+"""A search index on this machine. It can be deleted at any time and is rebuilt from the shared folder."""
+
+import json
+import re
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import date
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from .models import Entry
+from .store import FolderUnavailable, Problem, Store
+
+SCHEMA = 1
+
+
+class Filters(BaseModel):
+    topic_ids: list[str] = Field(default_factory=list)
+    kinds: list[str] = Field(default_factory=list)
+    date_from: date | None = None
+    date_to: date | None = None
+    sectors: list[str] = Field(default_factory=list)
+    attack_types: list[str] = Field(default_factory=list)
+
+
+class Row(BaseModel):
+    id: str
+    title: str
+    kind: str
+    publisher: str | None
+    published_on: date | None
+    added_on: date
+    topics: list[str]
+    duplicate_of: str | None
+    has_failed_draft: bool
+
+
+class _Record(BaseModel):
+    row: Row
+    topic_ids: list[str]
+    sectors: list[str]
+    attack_types: list[str]
+
+    def matches(self, f: Filters) -> bool:
+        when = self.row.published_on or self.row.added_on
+        return (
+            (not f.topic_ids or bool(set(f.topic_ids) & set(self.topic_ids)))
+            and (not f.kinds or self.row.kind in f.kinds)
+            and (not f.sectors or bool(set(f.sectors) & set(self.sectors)))
+            and (not f.attack_types or bool(set(f.attack_types) & set(self.attack_types)))
+            and (f.date_from is None or when >= f.date_from)
+            and (f.date_to is None or when <= f.date_to)
+        )
+
+
+class Index:
+    def __init__(self, path: Path):
+        self._path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._prepare()
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError:  # damaged
+            path.unlink()
+            self._prepare()
+
+    def sync(self, store: Store) -> list[Problem]:
+        fingerprint = store.fingerprint()
+        with self._db() as db:
+            saved = dict(db.execute("SELECT key, value FROM meta"))
+            if saved.get("fingerprint") == fingerprint:
+                return [Problem(Path(p), kind, detail) for p, kind, detail in json.loads(saved["problems"])]
+
+        result = store.scan()
+        topics = store.resolved_topics()
+        entries = sorted((e for e in result.entries if not e.deleted), key=lambda e: (e.created_at, e.id))
+        originals: dict[str, str] = {}
+        complete = True
+        with self._db() as db:
+            versions = dict(db.execute("SELECT id, version FROM entries"))
+            gone = set(versions) - {e.id for e in entries}
+            db.executemany("DELETE FROM entries WHERE id = ?", [(i,) for i in gone])
+            db.executemany("DELETE FROM words WHERE id = ?", [(i,) for i in gone])
+            for position, entry in enumerate(entries):
+                original = originals.setdefault(entry.canonical_url, entry.id) if entry.canonical_url else entry.id
+                record = _record(entry, None if original == entry.id else original, topics)
+                version = f"{store.path}:{entry.revision}:{entry.updated_at.isoformat()}"
+                if versions.get(entry.id) != version:
+                    try:
+                        source = store.source_text(entry.id)
+                    except (FolderUnavailable, OSError, UnicodeDecodeError):  # not synced yet
+                        source, version, complete = "", "", False
+                    db.execute("DELETE FROM words WHERE id = ?", (entry.id,))
+                    db.execute("INSERT INTO words VALUES (?,?,?,?)", (entry.id, entry.title, _notes(entry), source))
+                db.execute(
+                    "INSERT OR REPLACE INTO entries VALUES (?,?,?,?,?)",
+                    (entry.id, version, entry.canonical_url, position, record.model_dump_json()),
+                )
+            problems = json.dumps([(str(p.path), p.kind, p.detail) for p in result.problems])
+            db.executemany(
+                "INSERT OR REPLACE INTO meta VALUES (?,?)",
+                [("fingerprint", fingerprint if complete else ""), ("problems", problems)],
+            )
+        return result.problems
+
+    def search(
+        self,
+        text: str = "",
+        filters: Filters = Filters(),
+        sort: Literal["added", "published", "relevance"] = "added",
+    ) -> list[Row]:
+        # Quoting each word keeps punctuation from being read as search commands.
+        words = [f'"{w}"*' for w in re.findall(r"[^\s\"]+", text) if any(c.isalnum() for c in w)]
+        with self._db() as db:
+            if words:
+                found = db.execute(
+                    """SELECT data FROM words JOIN entries USING (id) WHERE words MATCH ?
+                       ORDER BY bm25(words, 0, 10, 4, 1), position DESC""",
+                    (" ".join(words),),
+                )
+            else:
+                found = db.execute("SELECT data FROM entries ORDER BY position DESC")
+            records = [r for (data,) in found if (r := _Record.model_validate_json(data)).matches(filters)]
+            if sort != "relevance":
+                order = dict(db.execute("SELECT id, position FROM entries"))
+                records.sort(key=lambda r: order[r.row.id], reverse=True)
+        if sort == "published":
+            records.sort(key=lambda r: r.row.published_on or r.row.added_on, reverse=True)
+        return [r.row for r in records]
+
+    def has_url(self, canonical: str) -> bool:
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM entries WHERE canonical = ?", (canonical,)).fetchone() is not None
+
+    def facets(self) -> dict[str, list[str]]:
+        with self._db() as db:
+            records = [_Record.model_validate_json(d) for (d,) in db.execute("SELECT data FROM entries")]
+        return {
+            "kinds": sorted({r.row.kind for r in records}),
+            "sectors": sorted({s for r in records for s in r.sectors}),
+            "attack_types": sorted({a for r in records for a in r.attack_types}),
+        }
+
+    def _prepare(self) -> None:
+        with self._db() as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA:
+                return
+            db.executescript(
+                f"""DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS words;
+                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE entries (id TEXT PRIMARY KEY, version TEXT, canonical TEXT, position INTEGER, data TEXT);
+                CREATE VIRTUAL TABLE words USING fts5(id UNINDEXED, title, notes, source,
+                    tokenize = 'porter unicode61 remove_diacritics 2');
+                PRAGMA user_version = {SCHEMA};"""
+            )
+
+    @contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        db = sqlite3.connect(self._path, timeout=15)
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+
+def _record(entry: Entry, duplicate_of: str | None, topics: dict) -> _Record:
+    current = {t.id: t.name for id in entry.topic_ids if (t := topics.get(id))}
+    row = Row(
+        id=entry.id,
+        title=entry.title,
+        kind=entry.kind,
+        publisher=entry.publisher,
+        published_on=entry.published_on,
+        added_on=entry.created_at.astimezone().date(),
+        topics=list(current.values()),
+        duplicate_of=duplicate_of,
+        has_failed_draft=any(d.status == "failed" for d in entry.drafts),
+    )
+    return _Record(row=row, topic_ids=list(current), sectors=entry.sectors, attack_types=entry.attack_types)
+
+
+def _notes(entry: Entry) -> str:
+    s = entry.summary
+    lists = [entry.tags, entry.organizations, entry.sectors, entry.attack_types, entry.skills, s.lessons]
+    parts = [s.overview, entry.user_notes, *(f.statement for f in s.key_facts), *(x for values in lists for x in values)]
+    return "\n".join(parts)
