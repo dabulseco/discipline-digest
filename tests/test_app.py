@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from cybernews import runner, ui
@@ -10,7 +11,7 @@ from tests.conftest import FakeLLM, make_entry
 from tests.test_urls import NOTES
 
 ROOT = Path(__file__).parent.parent
-AI_NOTICE = "Summaries are written by AI and can be wrong, even when all three models agree."
+AI_NOTICE = "Summaries are written by AI and can be wrong, even when the models agree."
 
 
 @pytest.fixture(autouse=True)
@@ -255,3 +256,120 @@ def test_progress_wording_fits_any_number_of_drafts(ready):
         queue.set_state(job.id, state)
         shown = words(open_page("app_pages/add.py"))
         assert expected in shown and "three" not in shown
+
+
+LIBRARY = "app_pages/library.py"
+
+
+def two_facts():
+    facts = [KeyFact(statement=f"Fact {n}", passage=f"passage {n}", passage_found=True) for n in ("one", "two")]
+    return Summary(overview="An overview.", key_facts=facts, lessons=["A lesson"])
+
+
+def test_entry_can_be_corrected(ready):
+    entry = make_entry(summary=two_facts())
+    ready.save_new(entry, "text")
+    at = open_page(LIBRARY, entry=entry.id)
+    button(at, "Edit").click().run()
+    field(at.text_input, "Title").input("Better title")
+    field(at.text_area, "Fact 1").input("Clearer fact")
+    field(at.text_area, "Fact 2").input("")
+    field(at.multiselect, "Organizations").set_value(["Example State", "Acme, Inc."])
+    assert "passage one" in words(at) and not any("passage" in str(a.value) for a in at.text_area)
+    button(at, "Save").click().run()
+    assert not at.exception
+    saved = ready.load(entry.id)
+    assert (saved.title, saved.revision) == ("Better title", 2)
+    assert [f.statement for f in saved.summary.key_facts] == ["Clearer fact"]
+    assert saved.organizations == ["Example State", "Acme, Inc."]
+    assert saved.edited_fields == ["title", "organizations", "summary.key_facts"]
+    assert "Edited by hand: title, organizations, key facts" in words(at)
+
+
+def test_saving_without_changes_changes_nothing(ready, sample_entry):
+    entry = make_entry(topic_ids=["starter-ransomware"], published_on=None, publisher=None)
+    ready.save_new(entry, "text")
+    at = open_page(LIBRARY, entry=entry.id)
+    button(at, "Edit").click().run()
+    button(at, "Save").click().run()
+    assert not at.exception and ready.load(entry.id) == entry
+
+
+def test_entry_needs_a_title(ready, sample_entry):
+    ready.save_new(sample_entry, "text")
+    at = open_page(LIBRARY, entry=sample_entry.id)
+    button(at, "Edit").click().run()
+    field(at.text_input, "Title").input(" ")
+    button(at, "Save").click().run()
+    assert "needs a title" in words(at) and ready.load(sample_entry.id).revision == 1
+
+
+@pytest.mark.parametrize("choice,title", [("Save my version", "Mine"), ("Keep the other version", "Theirs")])
+def test_edit_made_elsewhere_is_never_lost_silently(ready, sample_entry, choice, title):
+    ready.save_new(sample_entry, "text")
+    at = open_page(LIBRARY, entry=sample_entry.id)
+    button(at, "Edit").click().run()
+    ready.update(sample_entry.model_copy(update={"title": "Theirs", "publisher": "Their publisher"}))
+    field(at.text_input, "Title").input("Mine")
+    button(at, "Save").click().run()
+    assert not at.exception and ready.load(sample_entry.id).title == "Theirs"
+    assert "Mine" in words(at) and "Theirs" in words(at)
+    button(at, choice).click().run()
+    saved = ready.load(sample_entry.id)
+    assert (saved.title, saved.publisher) == (title, "Their publisher")
+
+
+def test_delete_can_be_undone_from_the_page(ready, sample_entry):
+    ready.save_new(sample_entry, "text")
+    at = open_page(LIBRARY, entry=sample_entry.id)
+    button(at, "Delete").click().run()
+    assert ready.load(sample_entry.id).deleted and "Deleted" in words(at) and not at.dataframe
+    button(at, "Undo").click().run()
+    assert not ready.load(sample_entry.id).deleted and len(at.dataframe[0].value) == 1
+
+
+def test_deleted_entries_can_be_found_and_restored(ready, sample_entry):
+    ready.save_new(sample_entry, "text")
+    ready.set_deleted(sample_entry.id, True)
+    at = open_page(LIBRARY, entry=sample_entry.id)
+    field(at.selectbox, "Show").select("Deleted").run()
+    assert len(at.dataframe[0].value) == 1
+    button(at, "Restore").click().run()
+    assert not at.exception and not ready.load(sample_entry.id).deleted
+
+
+def test_dates_can_be_chosen(ready):
+    from datetime import date
+
+    ready.save_new(make_entry("2026-12-25-aaaaaaaa", title="Old", published_on=date(2025, 3, 1)), "text")
+    ready.save_new(make_entry("2026-12-25-bbbbbbbb", title="New", canonical_url="https://example.com/b"), "text")
+    at = open_page(LIBRARY)
+    field(at.selectbox, "Dates").select("Choose dates").run()
+    field(at.date_input, "From").set_value(date(2025, 1, 1))
+    field(at.date_input, "To").set_value(date(2025, 12, 31)).run()
+    assert list(at.dataframe[0].value["Title"]) == ["Old"]
+
+
+def test_downloads_hold_only_what_is_listed(ready, monkeypatch):
+    files = {}
+    monkeypatch.setattr(st, "download_button", lambda label, data, file_name, **k: files.update({file_name: data}))
+    ready.save_new(make_entry("2026-12-25-aaaaaaaa", title="Wanted"), "skimmer")
+    ready.save_new(make_entry("2026-12-25-bbbbbbbb", title="Other", canonical_url="https://example.com/b"), "text")
+    at = open_page(LIBRARY)
+    field(at.text_input, "Search").input("skimmer").run()
+    assert set(files) == {"cybersecurity-news.csv", "cybersecurity-news.json"}
+    for make in files.values():
+        assert b"Wanted" in make() and b"Other" not in make()
+
+
+def test_entry_added_while_editing_does_not_undo_the_edit(ready, sample_entry):
+    ready.save_new(sample_entry, "text")
+    at = open_page(LIBRARY, entry=sample_entry.id)
+    button(at, "Edit").click().run()
+    ready.save_new(make_entry("2026-12-25-bbbbbbbb", organizations=["A new one"]), "text")
+    ready.suggest_topic("Botnets")
+    field(at.multiselect, "Organizations").set_value(["Acme"])
+    field(at.multiselect, "Topics").set_value(["starter-ransomware"])
+    button(at, "Save").click().run()
+    saved = ready.load(sample_entry.id)
+    assert (saved.organizations, saved.topic_ids) == (["Acme"], ["starter-ransomware"])

@@ -42,8 +42,9 @@ def apply_edits(entry: Entry, changes: dict[str, Any]) -> Entry:
     if unknown := set(changes) - set(EDITABLE):
         raise ValueError(f"These cannot be edited: {', '.join(sorted(unknown))}")
     edited = with_values(entry, changes)
-    changed = [f for f in changes if f != "user_notes" and get(edited, f) != get(entry, f)]
-    edited.edited_fields = list(dict.fromkeys([*entry.edited_fields, *changed]))
+    changed = {f for f in changes if f != "user_notes" and get(edited, f) != get(entry, f)}
+    others = [f for f in entry.edited_fields if f not in EDITABLE]
+    edited.edited_fields = [f for f in EDITABLE if f in changed or f in entry.edited_fields] + others
     return edited
 
 

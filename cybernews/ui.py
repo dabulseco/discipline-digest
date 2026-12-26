@@ -10,7 +10,7 @@ from .llm import BadModelOutput, ModelInfo, OllamaLLM, OllamaUnavailable
 from .settings import Settings, app_dir, model_problems
 from .store import FolderUnavailable, NewerFormat, NotUsable, Store
 
-AI_NOTICE = "Summaries are written by AI and can be wrong, even when all three models agree."
+AI_NOTICE = "Summaries are written by AI and can be wrong, even when the models agree."
 
 
 def plain(text: str) -> str:
