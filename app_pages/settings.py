@@ -3,8 +3,8 @@ from pathlib import Path
 import streamlit as st
 from pydantic import ValidationError
 
-from cybernews import ui
-from cybernews.llm import CLOUD_LABEL, text_models
+from cybernews import runner, ui
+from cybernews.llm import CLOUD_LABEL, embedding_models, text_models
 from cybernews.pipeline import COMFORTABLE_CONTEXT
 from cybernews.settings import (
     Settings,
@@ -92,6 +92,9 @@ else:
     for problem in model_problems(settings, installed):
         if "not installed" in problem:
             st.warning(ui.plain(problem))
+    finders = {m.name: m for m in embedding_models(installed)}
+    if settings.embedding_model and settings.embedding_model not in finders:
+        st.warning(f"{ui.plain(settings.embedding_model)} is not installed in Ollama, so only words are searched.")
     show_all = st.toggle("Show all text models", help="Includes models made for one purpose, such as reading scans.")
     models = {m.name: m for m in text_models(installed, show_all)}
     if not models:
@@ -119,6 +122,14 @@ else:
         saved_drafts = [*settings.draft_models, None, None, None]
         drafts = [choose(f"Draft model {n + 1}", saved_drafts[n]) for n in range(3)]
         primary = choose("Primary model", settings.primary_model, help="Combines the drafts. It can also write one.")
+        finder_names = [None, *finders]
+        finder = st.selectbox(
+            "Embedding model (optional)",
+            finder_names,
+            index=finder_names.index(settings.embedding_model) if settings.embedding_model in finders else 0,
+            format_func=lambda n: finders[n].label if n else "None: search by words only",
+            help="Finds entries by meaning, even if they use different words. These are small models made for this purpose.",
+        )
         together = st.checkbox(
             "Run the draft models at the same time",
             value=settings.run_together,
@@ -128,7 +139,12 @@ else:
             try:
                 changed = Settings.model_validate(
                     settings.model_dump()
-                    | {"draft_models": [d for d in drafts if d], "primary_model": primary, "run_together": together}
+                    | {
+                        "draft_models": [d for d in drafts if d],
+                        "primary_model": primary,
+                        "embedding_model": finder,
+                        "run_together": together,
+                    }
                 )
             except ValidationError:
                 st.error("Choose a different model for each draft.")
@@ -136,6 +152,8 @@ else:
                 if changed.draft_models and changed.primary_model:
                     save_settings(changed)
                     st.toast("Models saved.")
+                    if finder and finder != settings.embedding_model:
+                        runner.start_in_background()  # prepares the entries there already are
                     if missing:
                         st.rerun()
                 else:

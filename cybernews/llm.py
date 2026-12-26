@@ -2,7 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from typing import Protocol, TypeVar
+from typing import Literal, Protocol, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -13,6 +13,16 @@ DEFAULT_HOST = "http://localhost:11434"
 CLOUD_LABEL = "cloud: article text leaves this computer"
 MAX_REPLY_TOKENS = 6000  # about three times a full record; stops a model that repeats itself
 NARROW_PURPOSE = ("ocr", "guard", "embed")
+
+Purpose = Literal["document", "query"]
+# How each family of embedding models expects text, from its model card:
+# https://ai.google.dev/gemma/docs/embeddinggemma/model_card, https://ollama.com/library/mxbai-embed-large
+# and https://huggingface.co/nomic-ai/nomic-embed-text-v1.5
+PREFIXES: dict[str, dict[Purpose, str]] = {
+    "embeddinggemma": {"query": "task: search result | query: ", "document": "title: none | text: "},
+    "mxbai-embed-large": {"query": "Represent this sentence for searching relevant passages: ", "document": ""},
+    "nomic-embed-text": {"query": "search_query: ", "document": "search_document: "},
+}
 
 
 class OllamaUnavailable(Exception):
@@ -44,6 +54,8 @@ class LLM(Protocol):
 
     def chat_json(self, model: str, system: str, user: str, schema: type[T], num_ctx: int) -> T: ...
 
+    def embed(self, model: str, texts: list[str], purpose: Purpose) -> list[list[float]]: ...
+
 
 def text_models(models: list[ModelInfo], show_all: bool = False) -> list[ModelInfo]:
     return [
@@ -51,6 +63,10 @@ def text_models(models: list[ModelInfo], show_all: bool = False) -> list[ModelIn
         for m in models
         if "completion" in m.capabilities and (show_all or not any(w in m.name.lower() for w in NARROW_PURPOSE))
     ]
+
+
+def embedding_models(models: list[ModelInfo]) -> list[ModelInfo]:
+    return [m for m in models if "embedding" in m.capabilities]
 
 
 class OllamaLLM:
@@ -106,6 +122,16 @@ class OllamaLLM:
             ]
         raise BadModelOutput(f"{model} did not return the requested form: {error}")
 
+    def embed(self, model: str, texts: list[str], purpose: Purpose) -> list[list[float]]:
+        prefix = next((p[purpose] for family, p in PREFIXES.items() if model.split("/")[-1].startswith(family)), "")
+        # Someone is waiting for a query, and Ollama may be busy with a long summary.
+        seconds = 15 if purpose == "query" else 300
+        body = {"model": model, "input": [prefix + t for t in texts], "truncate": True}
+        vectors = self._request("POST", "/api/embed", body, seconds).get("embeddings") or []
+        if len(vectors) != len(texts):
+            raise BadModelOutput(f"{model} did not return a result for every text.")
+        return vectors
+
     def _describe(self, tag: dict) -> ModelInfo:
         capabilities = tag.get("capabilities")
         context = (tag.get("details") or {}).get("context_length")
@@ -126,9 +152,10 @@ class OllamaLLM:
             context_length=context,
         )
 
-    def _request(self, method: str, path: str, body: dict | None = None) -> dict:
+    def _request(self, method: str, path: str, body: dict | None = None, seconds: float | None = None) -> dict:
+        timeout = httpx.Timeout(seconds, connect=5) if seconds else httpx.USE_CLIENT_DEFAULT
         try:
-            response = self._http.request(method, path, json=body)
+            response = self._http.request(method, path, json=body, timeout=timeout)
         except httpx.ReadTimeout as e:
             raise BadModelOutput("The model took too long to reply.") from e
         except httpx.HTTPError as e:

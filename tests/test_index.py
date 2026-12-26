@@ -238,3 +238,52 @@ def test_topic_counts_leave_out_deleted_entries(index, store):
     store.set_deleted("2026-12-25-bbbbbbbb", True)
     index.sync(store)
     assert index.topic_counts() == {"starter-ransomware": 1}
+
+
+def add_vectors(index, model, **by_letter):
+    texts = dict(index.missing_vectors(model))
+    index.save_vectors(model, {f"2026-12-25-{k * 8}": (texts[f"2026-12-25-{k * 8}"], v) for k, v in by_letter.items()})
+
+
+@pytest.fixture
+def three(index, store):
+    for letter, kind in (("a", "news"), ("b", "report"), ("c", "news")):
+        store.save_new(make_entry(f"2026-12-25-{letter * 8}", kind=kind, canonical_url=letter), "text")
+    index.sync(store)
+    return index
+
+
+def letters(rows):
+    return [r.id[-1] for r in rows]
+
+
+def test_closest_in_meaning_come_first(three, store):
+    add_vectors(three, "e1", a=[0.0, 1.0], b=[1.0, 0.1], c=[5.0, 4.0])
+    assert letters(three.related([2.0, 0.0], "e1")) == ["b", "c", "a"]
+    assert letters(three.related([2.0, 0.0], "e1", limit=1)) == ["b"]
+    assert letters(three.related([2.0, 0.0], "e1", Filters(kinds=["news"]))) == ["c", "a"]
+    store.set_deleted("2026-12-25-cccccccc", True)
+    three.sync(store)
+    assert letters(three.related([2.0, 0.0], "e1")) == ["b", "a"]
+
+
+def test_vectors_of_two_models_are_never_compared(three):
+    add_vectors(three, "e1", a=[1.0], b=[1.0], c=[1.0])
+    assert three.missing_vectors("e1") == [] and len(three.missing_vectors("e2")) == 3
+    assert three.related([1.0, 2.0], "e2") == []
+
+
+def test_only_a_change_in_wording_needs_a_new_vector(three, store):
+    add_vectors(three, "e1", a=[1.0], b=[1.0], c=[1.0])
+    entry = store.load("2026-12-25-aaaaaaaa")
+    entry = store.update(entry.model_copy(update={"topic_ids": ["starter-ransomware"], "incident_id": "i1"}))
+    three.sync(store)
+    assert three.missing_vectors("e1") == []
+    store.update(entry.model_copy(update={"title": "Changed"}))
+    three.sync(store)
+    assert [id for id, _ in three.missing_vectors("e1")] == [entry.id]
+
+
+def test_vector_of_another_size_is_ignored(three):
+    add_vectors(three, "e1", a=[1.0, 0.0], b=[1.0], c=[0.0, 1.0])
+    assert letters(three.related([1.0, 0.0], "e1")) == ["a", "c"]

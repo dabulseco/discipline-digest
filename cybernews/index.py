@@ -1,5 +1,6 @@
 """A search index on this machine. It can be deleted at any time and is rebuilt from the shared folder."""
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -10,12 +11,13 @@ from datetime import date
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
 from pydantic import BaseModel, Field
 
 from .models import Entry
 from .store import FolderUnavailable, Problem, Store
 
-SCHEMA = 2
+SCHEMA = 3
 Status = Literal["active", "deleted", "failed_draft", "passage_missing", "duplicate"]
 LISTS = ("sectors", "attack_types", "organizations", "audience", "grade_levels")
 
@@ -105,6 +107,7 @@ class Index:
             gone = set(versions) - {e.id for e in entries}
             db.executemany("DELETE FROM entries WHERE id = ?", [(i,) for i in gone])
             db.executemany("DELETE FROM words WHERE id = ?", [(i,) for i in gone])
+            db.executemany("DELETE FROM vectors WHERE id = ?", [(i,) for i in gone])
             for position, entry in enumerate(entries):
                 canonical = None if entry.deleted else entry.canonical_url
                 original = originals.setdefault(canonical, entry.id) if canonical else entry.id
@@ -118,8 +121,8 @@ class Index:
                     db.execute("DELETE FROM words WHERE id = ?", (entry.id,))
                     db.execute("INSERT INTO words VALUES (?,?,?,?)", (entry.id, entry.title, _notes(entry), source))
                 db.execute(
-                    "INSERT OR REPLACE INTO entries VALUES (?,?,?,?,?)",
-                    (entry.id, version, canonical, position, record.model_dump_json()),
+                    "INSERT OR REPLACE INTO entries VALUES (?,?,?,?,?,?)",
+                    (entry.id, version, canonical, position, record.model_dump_json(), _meaning(entry)),
                 )
             problems = json.dumps([(str(p.path), p.kind, p.detail) for p in result.problems])
             db.executemany(
@@ -153,6 +156,44 @@ class Index:
             records.sort(key=lambda r: r.row.published_on or r.row.added_on, reverse=True)
         return [r.row for r in records]
 
+    def missing_vectors(self, model: str) -> list[tuple[str, str]]:
+        """Entries, with their wording, that cannot be found by meaning yet or have changed since."""
+        with self._db() as db:
+            done = dict(db.execute("SELECT id, wording FROM vectors WHERE model = ?", (model,)))
+            entries = db.execute("SELECT id, data, meaning FROM entries ORDER BY position DESC").fetchall()
+        return [
+            (id, text)
+            for id, data, text in entries
+            if done.get(id) != _hash(text) and not _Record.model_validate_json(data).row.deleted
+        ]
+
+    def save_vectors(self, model: str, vectors: dict[str, tuple[str, list[float]]]) -> None:
+        """Each entry id with the wording that was used and its vector."""
+        with self._db() as db:
+            db.executemany(
+                "INSERT OR REPLACE INTO vectors VALUES (?,?,?,?)",
+                [(id, model, _hash(text), np.asarray(v, "<f4").tobytes()) for id, (text, v) in vectors.items()],
+            )
+
+    def related(self, vector: list[float], model: str, filters: Filters = Filters(), limit: int = 10) -> list[Row]:
+        """The entries closest in meaning, closest first. Scores differ too much between models to set a cut-off."""
+        with self._db() as db:
+            found = db.execute(
+                "SELECT entries.data, vectors.data FROM vectors JOIN entries USING (id) WHERE model = ?", (model,)
+            ).fetchall()
+        wanted = np.asarray(vector, "<f4")
+        usable = [
+            (r.row, np.frombuffer(v, "<f4"))
+            for data, v in found
+            if len(v) == wanted.nbytes and (r := _Record.model_validate_json(data)).matches(filters)
+        ]
+        if not usable:
+            return []
+        matrix = np.stack([v for _, v in usable])
+        lengths = np.linalg.norm(matrix, axis=1) * np.linalg.norm(wanted)
+        scores = matrix @ wanted / np.where(lengths == 0, 1, lengths)
+        return [usable[i][0] for i in np.argsort(-scores, kind="stable")[:limit]]
+
     def has_url(self, canonical: str) -> bool:
         with self._db() as db:
             return db.execute("SELECT 1 FROM entries WHERE canonical = ?", (canonical,)).fetchone() is not None
@@ -179,8 +220,10 @@ class Index:
                 return
             db.executescript(
                 f"""DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS words;
+                DROP TABLE IF EXISTS vectors;
                 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
-                CREATE TABLE entries (id TEXT PRIMARY KEY, version TEXT, canonical TEXT, position INTEGER, data TEXT);
+                CREATE TABLE entries (id TEXT PRIMARY KEY, version TEXT, canonical TEXT, position INTEGER, data TEXT, meaning TEXT);
+                CREATE TABLE vectors (id TEXT, model TEXT, wording TEXT, data BLOB, PRIMARY KEY (id, model));
                 CREATE VIRTUAL TABLE words USING fts5(id UNINDEXED, title, notes, source,
                     tokenize = 'porter unicode61 remove_diacritics 2');
                 PRAGMA user_version = {SCHEMA};"""
@@ -220,3 +263,11 @@ def _notes(entry: Entry) -> str:
     lists = [entry.tags, entry.organizations, entry.sectors, entry.attack_types, entry.skills, s.lessons]
     parts = [s.overview, entry.user_notes, *(f.statement for f in s.key_facts), *(x for values in lists for x in values)]
     return "\n".join(parts)
+
+
+def _meaning(entry: Entry) -> str:
+    return "\n".join([entry.title, entry.summary.overview, *(f.statement for f in entry.summary.key_facts)])
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()

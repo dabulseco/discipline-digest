@@ -77,6 +77,11 @@ class FakeLLM:
             ModelInfo(name=n, is_cloud=n.endswith("cloud"), capabilities=["completion"], size=1, context_length=16384)
             for n in names
         ]
+        self.models += [
+            ModelInfo(name=n, is_cloud=n.endswith("cloud"), capabilities=["embedding"], size=1) for n in ("e1", "e2:cloud")
+        ]
+        self.embed_fails = False
+        self.embedded: list[tuple[str, str]] = []
         self.failing: set[str] = set()
         self.merge_fails = False
         self.running = True
@@ -106,6 +111,17 @@ class FakeLLM:
         if model in self.failing:
             raise BadModelOutput(f"{model} failed")
         return make_extraction()
+
+    def embed(self, model, texts, purpose):
+        """Texts are alike if they mention the same subjects."""
+        from cybernews.llm import BadModelOutput
+
+        self.list_models()
+        if self.embed_fails:
+            raise BadModelOutput("embedding failed")
+        self.embedded += [(model, t) for t in texts]
+        subjects = (("school", "college", "education"), ("skimmer", "card"), ("phish", "scam"))
+        return [[0.1, *(float(any(w in t.lower() for w in s)) for s in subjects)] for t in texts]
 
     def fail(self, *names):
         self.failing |= set(names)

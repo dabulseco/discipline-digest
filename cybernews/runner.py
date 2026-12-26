@@ -16,6 +16,7 @@ from pydantic import TypeAdapter
 from .edits import replace_reading
 from .extract import Extracted, TooLittleText, Unreadable, extract
 from .fetch import FetchError, fetch
+from .index import Index
 from .jobs import Job, JobQueue
 from .llm import LLM, BadModelOutput, OllamaLLM, OllamaUnavailable
 from .models import Entry, Extraction, Topic
@@ -35,33 +36,58 @@ def run_pending(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> 
     with runner_lock() as mine:
         if not mine:
             return 0
-        queue.return_interrupted()
-        try:
-            problems = model_problems(settings, llm.list_models())
-        except (OllamaUnavailable, BadModelOutput) as e:
-            problems = [str(e)]
-        if problems:
-            queue.explain_waiting(" ".join(problems))
-            return 0
-        added = 0
-        while job := queue.claim_next():
-            try:
-                if job.kind.startswith("reread"):
-                    _read_again(job, store, queue, llm, settings)
-                else:
-                    added += _add_entry(job, store, queue, llm, settings)
-            except OllamaUnavailable as e:
-                queue.set_state(job.id, "waiting")
-                queue.explain_waiting(str(e))
-                break
-            except EXPECTED as e:
-                log.warning("Job %s needs attention: %s", job.id, type(e).__name__)
-                queue.set_state(job.id, "needs_attention", str(e))
-            except Exception as e:
-                # The error's own message may quote the article, so only its type and location are logged.
-                log.error("Job %s failed: %s\n%s", job.id, type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
-                queue.set_state(job.id, "needs_attention", f"Something unexpected went wrong ({type(e).__name__}).")
+        added, more = 0, True
+        while more:
+            added += _run_jobs(store, queue, llm, settings)
+            fill_vectors(store, llm, settings)
+            # Anything added in the meantime could not start a runner of its own. A message means it cannot start now.
+            more = any(j.state == "waiting" and not j.message for j in queue.all())
         return added
+
+
+def _run_jobs(store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> int:
+    queue.return_interrupted()
+    try:
+        problems = model_problems(settings, llm.list_models())
+    except (OllamaUnavailable, BadModelOutput) as e:
+        problems = [str(e)]
+    if problems:
+        queue.explain_waiting(" ".join(problems))
+        return 0
+    added = 0
+    while job := queue.claim_next():
+        try:
+            if job.kind.startswith("reread"):
+                _read_again(job, store, queue, llm, settings)
+            else:
+                added += _add_entry(job, store, queue, llm, settings)
+        except OllamaUnavailable as e:
+            queue.set_state(job.id, "waiting")
+            queue.explain_waiting(str(e))
+            break
+        except EXPECTED as e:
+            log.warning("Job %s needs attention: %s", job.id, type(e).__name__)
+            queue.set_state(job.id, "needs_attention", str(e))
+        except Exception as e:
+            # The error's own message may quote the article, so only its type and location are logged.
+            log.error("Job %s failed: %s\n%s", job.id, type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
+            queue.set_state(job.id, "needs_attention", f"Something unexpected went wrong ({type(e).__name__}).")
+    return added
+
+
+def fill_vectors(store: Store, llm: LLM, settings: Settings) -> Index:
+    """Make every entry findable by meaning. A problem here never holds up anything else."""
+    index, model = Index(app_dir() / "index.sqlite"), settings.embedding_model
+    try:
+        index.sync(store)
+        missing = index.missing_vectors(model) if model else []
+        for start in range(0, len(missing), 16):
+            group = missing[start : start + 16]
+            vectors = llm.embed(model, [text for _, text in group], "document")
+            index.save_vectors(model, {id: (text, v) for (id, text), v in zip(group, vectors)})
+    except (OllamaUnavailable, BadModelOutput, FolderUnavailable) as e:
+        log.warning("Could not prepare search by meaning: %s", type(e).__name__)
+    return index
 
 
 def _add_entry(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Settings) -> int:

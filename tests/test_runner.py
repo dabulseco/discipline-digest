@@ -6,6 +6,7 @@ from cybernews import prompts, runner
 from cybernews.edits import apply_edits
 from cybernews.extract import Extracted
 from cybernews.fetch import Fetched, FetchError
+from cybernews.index import Index
 from cybernews.jobs import JobQueue
 from cybernews.models import KeyFact
 from tests.conftest import FakeLLM, make_entry, make_extraction
@@ -31,6 +32,8 @@ def env(tmp_path, monkeypatch, store, settings):
     e.queue = JobQueue(tmp_path / "app" / "queue.sqlite")
     e.run = lambda: runner.run_pending(e.store, e.queue, e.llm, e.settings)
     e.lock = runner.runner_lock
+    e.index = Index(tmp_path / "app" / "index.sqlite")
+    e.use_embedding = lambda: setattr(e, "settings", e.settings.model_copy(update={"embedding_model": "e1"}))
     hidden = store.path.with_name("hidden")
     e.hide_folder = lambda: store.path.rename(hidden)
     e.restore_folder = lambda: hidden.rename(store.path)
@@ -299,3 +302,41 @@ def test_edited_facts_are_checked_against_the_new_text(env, saved):
     env.run()
     [fact] = env.store.load(saved.id).summary.key_facts
     assert fact.statement == "Edited" and not fact.passage_found
+
+
+def test_new_entries_become_searchable_by_meaning(env):
+    env.use_embedding()
+    env.store.save_new(make_entry(), "from another computer")
+    env.run()  # nothing is waiting
+    assert env.index.missing_vectors("e1") == []
+    env.queue.add_link("https://example.com/new")
+    assert env.run() == 1
+    env.index.sync(env.store)
+    assert env.index.missing_vectors("e1") == [] and len(env.index.related([0.1, 1, 0, 0], "e1")) == 2
+
+
+def test_embedding_problem_does_not_affect_jobs(env):
+    env.use_embedding()
+    env.llm.embed_fails = True
+    job = env.queue.add_link("https://example.com/a")
+    assert env.run() == 1 and env.queue.get(job.id).state == "done"
+
+
+def test_nothing_is_embedded_unless_a_model_is_chosen(env):
+    env.queue.add_link("https://example.com/a")
+    env.run()
+    assert env.llm.embedded == []
+
+
+def test_link_added_while_preparing_search_is_not_left_waiting(env, monkeypatch):
+    env.use_embedding()
+    env.store.save_new(make_entry(), "text")
+    original = env.llm.embed
+
+    def embed(*args):
+        if not env.queue.all():
+            env.queue.add_link("https://example.com/new")
+        return original(*args)
+
+    monkeypatch.setattr(env.llm, "embed", embed)
+    assert env.run() == 1 and env.queue.all()[0].state == "done"

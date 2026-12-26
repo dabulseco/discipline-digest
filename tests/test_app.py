@@ -470,3 +470,68 @@ def test_waiting_job_can_be_removed(ready):
     assert [b.key for b in at.button if b.label == "Remove"] == [f"remove_{second.id}"]
     button(at, "Remove").click().run()
     assert [j.id for j in ui.get_queue().all()] == [first.id]
+
+
+@pytest.fixture
+def by_meaning(ready, app_env):
+    """Two entries that can be found by meaning; only one holds the word 'campus'."""
+    save_settings(load_settings().model_copy(update={"embedding_model": "e1"}))
+    ready.save_new(make_entry("2026-12-25-aaaaaaaa", title="College outage"), "campus")
+    ready.save_new(make_entry("2026-12-25-bbbbbbbb", title="Education breach", canonical_url="b"), "text")
+    index = ui.get_index()
+    index.sync(ready)
+    missing = index.missing_vectors("e1")
+    vectors = app_env.embed("e1", [t for _, t in missing], "document")
+    index.save_vectors("e1", {id: (t, v) for (id, t), v in zip(missing, vectors)})
+    ui.query_vector.clear()
+    return ready
+
+
+def titles(table):
+    return list(table.value["Title"])
+
+
+def test_word_matches_come_before_matches_by_meaning(by_meaning):
+    at = open_page(LIBRARY)
+    field(at.text_input, "Search").input("campus").run()
+    assert "Related by meaning" in words(at)
+    assert [titles(t) for t in at.dataframe] == [["College outage"], ["Education breach"]]
+    field(at.text_input, "Search").input("schools").run()
+    assert "Nothing has all of these words" in words(at) and len(titles(at.dataframe[0])) == 2
+
+
+def test_library_works_without_an_embedding_model(by_meaning):
+    save_settings(load_settings().model_copy(update={"embedding_model": None}))
+    at = open_page(LIBRARY)
+    field(at.text_input, "Search").input("campus").run()
+    assert "by meaning" not in words(at) and len(at.dataframe) == 1
+
+
+def test_stopped_ollama_still_searches_words(by_meaning, app_env):
+    app_env.running = False
+    at = open_page(LIBRARY)
+    field(at.text_input, "Search").input("campus").run()
+    assert "Only words were searched" in words(at) and titles(at.dataframe[0]) == ["College outage"]
+
+
+def test_entries_not_ready_for_meaning_can_be_prepared(by_meaning, app_env):
+    by_meaning.save_new(make_entry("2026-12-25-cccccccc", title="New"), "text")
+    at = open_page(LIBRARY)
+    assert "1 entry cannot be found by meaning yet" in words(at)
+    button(at, "Prepare now").click().run()
+    assert app_env.started
+
+
+def test_embedding_model_can_be_chosen(ready, app_env):
+    at = open_page("app_pages/settings.py")
+    box = field(at.selectbox, "Embedding model")
+    assert box.options == ["None: search by words only", "e1", "e2:cloud (cloud: article text leaves this computer)"]
+    assert not any("e1" in o for o in field(at.selectbox, "Draft model 1").options)
+    box.select("e1")
+    button(at, "Save models").click().run()
+    assert not at.exception and load_settings().embedding_model == "e1" and app_env.started
+
+
+def test_missing_embedding_model_is_pointed_out(ready):
+    save_settings(load_settings().model_copy(update={"embedding_model": "gone"}))
+    assert "gone is not installed" in words(open_page("app_pages/settings.py"))

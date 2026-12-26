@@ -4,7 +4,7 @@ import httpx
 import pytest
 from pydantic import BaseModel
 
-from cybernews.llm import BadModelOutput, OllamaLLM, OllamaUnavailable, text_models
+from cybernews.llm import BadModelOutput, OllamaLLM, OllamaUnavailable, embedding_models, text_models
 
 TAGS = [
     {"name": "gemma4:12b-mlx", "size": 7, "capabilities": ["completion", "vision"], "details": {}},
@@ -43,6 +43,8 @@ class FakeOllama:
         if request.url.path == "/api/show":
             return httpx.Response(200, json={"capabilities": ["completion"], "model_info": {"gemma4.context_length": 4096}})
         self.requests.append(body)
+        if request.url.path == "/api/embed":
+            return httpx.Response(200, json={"embeddings": [[1.0, 0.0] for _ in body["input"]]})
         reply = self.replies.pop(0)
         if isinstance(reply, int):
             return httpx.Response(reply, json={"error": self.error})
@@ -162,3 +164,24 @@ def test_reply_length_is_capped_so_a_stuck_model_stops(fake_ollama):
     assert fake_ollama.requests[0]["options"]["num_predict"] == 6000
     fake_ollama.llm().chat_json("m", "s", "u", Small, 4096)
     assert fake_ollama.requests[1]["options"]["num_predict"] == 2048
+
+
+def test_embedding_models_are_listed_separately(fake_ollama):
+    models = fake_ollama.llm().list_models()
+    assert [m.name for m in embedding_models(models)] == ["embeddinggemma-2:latest"]
+
+
+@pytest.mark.parametrize(
+    "model,purpose,sent",
+    [
+        ("embeddinggemma-2:latest", "query", "task: search result | query: x"),
+        ("embeddinggemma-2:latest", "document", "title: none | text: x"),
+        ("nomic-embed-text", "document", "search_document: x"),
+        ("mxbai-embed-large:latest", "query", "Represent this sentence for searching relevant passages: x"),
+        ("mxbai-embed-large:latest", "document", "x"),
+        ("someone/unknown-embed", "query", "x"),
+    ],
+)
+def test_text_is_sent_the_way_each_embedding_model_expects(fake_ollama, model, purpose, sent):
+    assert fake_ollama.llm().embed(model, ["x"], purpose) == [[1.0, 0.0]]
+    assert fake_ollama.requests[0] == {"model": model, "input": [sent], "truncate": True}

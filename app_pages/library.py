@@ -4,9 +4,9 @@ from datetime import date, timedelta
 import streamlit as st
 
 from app_pages import entry as entry_view
-from cybernews import ui
+from cybernews import runner, ui
 from cybernews.export import entries_csv, entries_json
-from cybernews.index import Filters
+from cybernews.index import Filters, Row
 from cybernews.settings import load_settings
 from cybernews.store import FolderUnavailable
 
@@ -22,7 +22,8 @@ STATUSES = {
 }
 
 st.title("Library")
-store = ui.open_store(load_settings())
+settings = load_settings()
+store = ui.open_store(settings)
 index = ui.get_index()
 try:
     problems = index.sync(store)
@@ -66,6 +67,12 @@ with st.expander("More filters"):
 
 filters = Filters(topic_ids=topic_ids, kinds=kinds, date_from=date_from, date_to=date_to, status=status, **more)
 rows = index.search(text, filters, sort)
+vector = ui.meaning_of(settings, text)
+found = {r.id for r in rows}
+related = []
+if vector:
+    closest = index.related(vector, settings.embedding_model, filters, limit=len(found) + 10)
+    related = [r for r in closest if r.id not in found][:10]
 
 
 def listed():
@@ -79,9 +86,10 @@ if deleted := st.session_state.pop("just_deleted", None):
     with st.container(horizontal=True, vertical_alignment="center"):
         st.markdown(f"Deleted: {ui.plain(deleted.title)}")
         st.button("Undo", on_click=entry_view.set_deleted, args=(store, deleted, False))
-if rows:
 
-    def note(row) -> str:
+
+def show_table(rows: list[Row]) -> None:
+    def note(row: Row) -> str:
         notes = ["Same link as another entry"] if row.duplicate_of else []
         return "; ".join(notes + (["A draft failed"] if row.has_failed_draft else []))
 
@@ -96,26 +104,44 @@ if rows:
         }
         for r in rows
     ]
-    st.caption(f"{len(rows)} found. Tick a row to open it.")
-    table_key = "table_" + hashlib.sha256(repr([r.id for r in rows]).encode()).hexdigest()
+    key = "table_" + hashlib.sha256(repr([r.id for r in rows]).encode()).hexdigest()
 
     def open_row() -> None:
         entry_view.stop_editing()
-        ticked = st.session_state[table_key].selection.rows
+        ticked = st.session_state[key].selection.rows
         if ticked:
             st.query_params["entry"] = rows[ticked[0]].id
         else:
             st.query_params.pop("entry", None)
 
-    st.dataframe(table, hide_index=True, key=table_key, on_select=open_row, selection_mode="single-row")
+    st.dataframe(table, hide_index=True, key=key, on_select=open_row, selection_mode="single-row")
+
+
+if rows:
+    st.caption(f"{len(rows)} found. Tick a row to open it.")
+    show_table(rows)
     with st.container(horizontal=True):
-        csv, json = lambda: entries_csv(listed(), store.resolved_topics()), lambda: entries_json(listed(), store.resolved_topics())
+        topic_files = store.resolved_topics()
+        csv, json = lambda: entries_csv(listed(), topic_files), lambda: entries_json(listed(), topic_files)
         st.download_button("Download CSV", csv, "cybersecurity-news.csv", mime="text/csv", on_click="ignore")
         st.download_button("Download JSON", json, "cybersecurity-news.json", mime="application/json", on_click="ignore")
+elif text and related:
+    st.info("Nothing has all of these words.")
 elif text or filters != Filters():
     st.info("Nothing matches. Try fewer words or filters.")
 else:
     st.info("The library is empty. Open the Add page to send it some links.")
+if related:
+    st.subheader("Related by meaning")
+    st.caption("The closest entries first. Those further down may have little to do with your search.")
+    show_table(related)
+if settings.embedding_model:
+    if text and vector is None:
+        st.caption("Only words were searched, because the embedding model is not available right now.")
+    if waiting := len(index.missing_vectors(settings.embedding_model)):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.caption(f"{waiting} {'entry' if waiting == 1 else 'entries'} cannot be found by meaning yet.")
+            st.button("Prepare now", on_click=runner.start_in_background)
 
 if entry_id := st.query_params.get("entry"):
     try:

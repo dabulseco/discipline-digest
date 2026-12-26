@@ -33,6 +33,21 @@ def installed_models(host: str) -> list[ModelInfo] | None:
         return None
 
 
+@st.cache_data(ttl=3600, max_entries=200, show_spinner=False)
+def query_vector(host: str, model: str, text: str) -> list[float]:
+    return get_llm(host).embed(model, [text], "query")[0]
+
+
+def meaning_of(settings: Settings, text: str) -> list[float] | None:
+    """None if there is no embedding model or it cannot be used now."""
+    if not settings.embedding_model or not text.strip():
+        return None
+    try:
+        return query_vector(settings.ollama_host, settings.embedding_model, text.strip())
+    except (OllamaUnavailable, BadModelOutput):
+        return None
+
+
 def get_queue() -> JobQueue:
     return JobQueue(app_dir() / "queue.sqlite")
 

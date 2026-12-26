@@ -17,6 +17,7 @@ class Settings(BaseModel):
     drive_link: str | None = None
     draft_models: list[str] = Field(default_factory=list, max_length=3)
     primary_model: str | None = None
+    embedding_model: str | None = None  # without one, search uses words only
     run_together: bool = False
     ollama_host: str = DEFAULT_HOST
 
