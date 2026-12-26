@@ -1,0 +1,9 @@
+[project]
+name = "cybernews"
+version = "0.1.0"
+description = "A local, Ollama-powered knowledge base for cybersecurity news"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,8 @@
+streamlit==1.69.0
+ollama==0.6.5
+httpx==0.29.0
+trafilatura==2.4.0
+pypdf==7.4.2
+pydantic==2.14.4
+platformdirs==4.16.0
+pytest==9.2.0
