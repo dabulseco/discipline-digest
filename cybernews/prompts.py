@@ -32,8 +32,8 @@ MERGE = "You are the editor. Several assistants read the same source separately.
 def _topics(topics: list[Topic]) -> str:
     names = "; ".join(t.name for t in topics) or "(none yet)"
     return (
-        f"- topics: those that are a main subject of the source, spelled exactly as in this list: {names}. "
-        "Leave empty rather than choose a poor fit.\n"
+        f"- topics: every topic that clearly applies, including who was affected (usually 1 to 3), spelled exactly as in this list: {names}. "
+        "Do not choose a topic only because it is the closest; leave the list empty if none applies.\n"
         "- suggested_topic: null if you chose a topic. Otherwise a short, general topic name, such as \"Botnets\"."
     )
 
