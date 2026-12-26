@@ -10,6 +10,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from . import fetch
 from .index import Index
 from .jobs import JobQueue
 from .llm import BadModelOutput, ModelInfo, OllamaLLM, OllamaUnavailable
@@ -89,6 +90,11 @@ def meaning_of(settings: Settings, text: str) -> list[float] | None:
     except (OllamaUnavailable, BadModelOutput):
         st.session_state.meaning_failed = settings.embedding_model, time.monotonic()
         return None
+
+
+@st.cache_data(ttl=3600, max_entries=500, show_spinner=False)
+def original_address(url: str) -> str:
+    return fetch.original_address(url)
 
 
 def get_queue() -> JobQueue:

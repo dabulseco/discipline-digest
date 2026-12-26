@@ -8,7 +8,7 @@ import sys
 import traceback
 from collections.abc import Callable
 from contextlib import AbstractContextManager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -19,7 +19,7 @@ from . import files
 from .briefs import write
 from .edits import replace_reading
 from .extract import Extracted, TooLittleText, Unreadable, extract
-from .fetch import FetchError, fetch
+from .fetch import FetchError, fetch, original_address
 from .incidents import file_entry, possible
 from .index import Index
 from .jobs import Job, JobQueue
@@ -136,6 +136,8 @@ def _add_entry(job: Job, store: Store, queue: JobQueue, llm: LLM, settings: Sett
     if any(e.id == job.entry_id for e in entries):  # saved just before an interruption
         _finish(job, queue)
         return 0
+    if job.url:
+        job = replace(job, url=original_address(job.url))
     canonical = canonical_url(job.url) if job.url else None
     # Pasted text is always kept: it may be the full version of a page that was only partly read.
     if canonical and not job.payload_path and any(e.canonical_url == canonical and not e.deleted for e in entries):

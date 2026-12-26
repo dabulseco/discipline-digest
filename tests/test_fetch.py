@@ -2,7 +2,7 @@ import httpx
 import pytest
 
 from cybernews import fetch as fetch_module
-from cybernews.fetch import USER_AGENT, FetchError, fetch
+from cybernews.fetch import USER_AGENT, FetchError, fetch, original_address
 
 
 @pytest.fixture(autouse=True)
@@ -159,3 +159,46 @@ def test_impossible_address_is_explained():
 def test_accents_typed_as_separate_marks_are_understood():
     c = client(lambda r: httpx.Response(200, text=r.headers["host"]))
     assert fetch("https://mu\u0308nchen.example.com/", client=c).body == b"xn--mnchen-3ya.example.com"
+
+
+APPLE = """<html><head><title>Story</title></head><body><script>
+function redirectToUrlAfterTimeout(url, timeout) { setTimeout(function() { redirectToUrl(url) }, timeout) }
+redirectToUrlAfterTimeout("%s", 0);</script></body></html>"""
+
+
+def apple_news(monkeypatch, address):
+    monkeypatch.setattr(fetch_module, "resolve", lambda host: ["10.0.0.5"] if host == "inside.example" else ["93.184.216.34"])
+
+    def handler(request):
+        html = {"content-type": "text/html"}
+        if request.headers["host"] == "apple.news":
+            return httpx.Response(200, headers=html, text=APPLE % address)
+        return httpx.Response(200, headers=html, text="the article")
+
+    return client(handler)
+
+
+def test_apple_news_link_leads_to_the_original_article(monkeypatch):
+    c = apple_news(monkeypatch, "https://www.example.com/story")
+    result = fetch("https://apple.news/Abc", client=c)
+    assert (result.url, result.body) == ("https://www.example.com/story", b"the article")
+    assert original_address("https://apple.news/Abc", c) == "https://www.example.com/story"
+    assert original_address("https://example.com/x", c) == "https://example.com/x"
+
+
+def test_apple_news_link_to_a_private_address_is_refused(monkeypatch):
+    with pytest.raises(FetchError, match="private"):
+        fetch("https://apple.news/Abc", client=apple_news(monkeypatch, "http://inside.example/"))
+
+
+def test_apple_news_article_without_an_original_keeps_its_address(monkeypatch):
+    c = apple_news(monkeypatch, "applenews:///Abc")
+    assert original_address("https://apple.news/Abc", c) == "https://apple.news/Abc"
+    broken = client(lambda r: httpx.Response(500))
+    assert original_address("https://apple.news/Abc", broken) == "https://apple.news/Abc"
+
+
+def test_only_apple_news_pages_can_forward_that_way(monkeypatch):
+    monkeypatch.setattr(fetch_module, "resolve", lambda host: ["93.184.216.34"])
+    page = client(lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text=APPLE % "https://www.example.com/story"))
+    assert fetch("https://other.example.com/", client=page).url == "https://other.example.com/"

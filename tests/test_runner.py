@@ -578,3 +578,24 @@ def test_brief_counts_as_done_if_only_its_copies_fail(env, two, monkeypatch):
     job = env.queue.add_brief(make_request([two[0].id]))
     env.run()
     assert env.queue.get(job.id).state == "done" and "No space left" in env.queue.get(job.id).message
+
+
+def test_apple_news_link_is_kept_under_the_original_address(env, monkeypatch):
+    story = "https://example.com/story"
+    monkeypatch.setattr(runner, "original_address", lambda url: story if "apple.news" in url else url)
+    env.queue.add_link("https://apple.news/Abc")
+    env.run()
+    [entry] = env.store.scan().entries
+    assert (entry.url, entry.canonical_url) == (story, story)
+    again = env.queue.add_link("https://apple.news/Abc")
+    env.run()
+    assert "already" in env.queue.get(again.id).message and len(env.store.scan().entries) == 1
+
+
+def test_text_copied_from_apple_news_is_kept_under_the_original_address(env, monkeypatch):
+    monkeypatch.setattr(runner, "original_address", lambda url: "https://example.com/blocked")
+    job = env.queue.add_link("https://apple.news/Abc")
+    env.run()
+    assert env.queue.get(job.id).state == "needs_attention" and env.queue.get(job.id).url == "https://apple.news/Abc"
+    env.queue.attach_text(job.id, WORDS)
+    assert env.run() == 1 and env.store.scan().entries[0].url == "https://example.com/blocked"
