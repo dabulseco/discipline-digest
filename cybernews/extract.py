@@ -2,12 +2,17 @@
 
 import io
 import re
+import warnings
 from dataclasses import dataclass, field, replace
 from datetime import date
 from urllib.parse import urldefrag, urljoin, urlsplit
 
-import trafilatura
 from pypdf import PdfReader
+
+with warnings.catch_warnings():
+    # It warns that a proxy package is missing. This app never downloads with it.
+    warnings.filterwarnings("ignore", message="SOCKS support in urllib3")
+    import trafilatura
 
 MIN_WORDS = 80
 PAGE_MARKER = re.compile(r"\[page \d+\]")
