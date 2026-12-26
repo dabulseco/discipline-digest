@@ -19,7 +19,11 @@ The same 11 public reports, cloud models, one run each. Embeddings are not used 
 | "4 to 10 facts" per source, "one point for each event" | 89 | 19 (first version of this branch) | 348 |
 | Same facts, several points for each event | 89 | 51 | 537 |
 | Every distinct fact, several points for each event | 196 | 49 | 530 |
+| The same, final wording, three runs | 196 | 51, 57, 51 | 524, 490, 416 |
 
 Reading long sources in smaller parts did not give more facts for the 10 shorter sources. It was not measured for the long one, because Ollama stopped responding.
 In the longest report (14,220 words), 8 of 31 passages could not be found word for word; the app marks these.
 Not checked: the fuller instructions with local models.
+
+Found and corrected in the wording: two summaries said that a school district was breached through a flaw that the source only says
+the group is known to use. The final wording did not repeat this in three runs, but no code can detect such a mistake.

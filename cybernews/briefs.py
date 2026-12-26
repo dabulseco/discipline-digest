@@ -411,7 +411,7 @@ def _mismatches(form: SummaryForm, points: list[BriefPoint], has_title: bool) ->
             wrong.append(f"Sentence {number} names no point that supports it. {fix}")
         elif missing := _not_in(sentence.text, support):
             wrong.append(f"Sentence {number} has figures that are not in the points it names: {'; '.join(missing)}. {fix}")
-    wrong += [f"Point {n} is not covered by any sentence." for n, p in enumerate(points, 1) if p.text.strip() and id(p) not in used]
+    wrong += [f"Point {n} is not covered by any sentence. Give its number with the sentence it adds detail to, or cover it if none fits." for n, p in enumerate(points, 1) if p.text.strip() and id(p) not in used]
     return wrong
 
 

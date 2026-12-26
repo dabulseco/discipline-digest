@@ -85,6 +85,8 @@ and do not write them in the text: say "Example News reports", not "Entry 1 repo
 If it gives a date without a year, leave the year out.
 - Copy figures, names and dates exactly as the entries give them. Do not calculate new figures.
 - Keep doubt as it is given. What is "believed", "claimed", "suspected" or "may have" happened is never stated as a fact.
+- Do not connect facts that the material does not connect. What a group is known to do, or usually does, is not how a \
+particular attack happened: say "the group is known to", and never "it breached the district by".
 - Be thorough. Use every fact in the entries that helps someone who writes about the subject. Give each its own point \
 rather than squeezing several into one, and do not say the same thing twice.
 - Entries inside one <event> report the same event. Count it once, however many entries it has.
@@ -145,9 +147,12 @@ A point supports a sentence if it says the same or gives more detail about it, s
 - If something from the entries belongs in the summary but no point says it, keep it in the summary and put a new point for it \
 in "added_points", with its section and its entry numbers. New points are numbered on from the last point you were given, \
 in the order you list them. Never make the summary poorer because a point is missing.
-- Every point must support at least one sentence.
+- Every point must support at least one sentence. For a point that only adds detail, give its number with the sentence that \
+it belongs to. Do not put every detail into the summary: it stays under 450 words, and the points carry the rest.
 - Use only what the points and entries say. Do not add outside knowledge, guesses or advice.
 - Keep doubt as it is given. What is "believed", "claimed", "suspected" or "may have" happened is never stated as a fact.
+- Do not connect facts that the material does not connect. What a group is known to do, or usually does, is not how a \
+particular attack happened: say "the group is known to", and never "it breached the district by".
 - Copy figures, names and dates exactly. Do not calculate or count anything, including events and reports.
 - "Published" is when a report came out, not when the event happened. If a date is given without a year, leave the year out.
 - Name a source by its publisher, such as "Example News reports", never as "an entry" or "a report in the collection".
