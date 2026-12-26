@@ -99,6 +99,7 @@ class FakeLLM:
         self.max_chars: int | None = None
         self.same_event: dict[str, str] = {}  # what to answer about an entry with this title
         self.event_check_fails = False
+        self.victim: str | None = "Example State"
         self.brief = {"what_happened": [{"text": "A portal went offline.", "sources": [1]}]}
 
     def list_models(self):
@@ -124,8 +125,8 @@ class FakeLLM:
             if self.event_check_fails:
                 raise BadModelOutput("check failed")
             titles = re.findall(r'<report number="(\d+)">\nTitle: (.*)', user)
-            answers = [{"number": n, "same_event": self.same_event.get(t, "no")} for n, t in titles]
-            return schema.model_validate({"answers": [*answers, {"number": 99, "same_event": "yes"}]})
+            answers = [{"number": n, "victim": self.victim, "same_event": self.same_event.get(t, "no")} for n, t in titles]
+            return schema.model_validate({"answers": [*answers, {"number": 99, "victim": "X", "same_event": "yes"}]})
         if system.startswith(prompts.MERGE):
             if self.merge_fails:
                 raise BadModelOutput("merge failed")

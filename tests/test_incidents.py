@@ -122,3 +122,11 @@ def test_only_news_is_grouped_automatically(store, add, check, fake_llm):
     fake_llm.same_event = {"A": "yes"}
     check(b)
     assert fake_llm.calls == [] and incident(store, b) is None
+
+
+@pytest.mark.parametrize("victim", [None, "", "Unknown", "an unnamed college", "not named"])
+def test_same_event_needs_a_named_victim(store, add, check, fake_llm, victim):
+    a, b = add("a"), add("b")
+    fake_llm.same_event, fake_llm.victim = {"A": "yes"}, victim
+    check(b)
+    assert incident(store, b) is None and store.load(b.id).incident_suggestions == [a.id]

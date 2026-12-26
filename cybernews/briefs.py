@@ -26,6 +26,8 @@ COMMON = set(
 NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 MARKS = re.compile(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]")
 
+MENTIONS = re.compile(r"\b(?:entry|entries|sources?)\s+(\d+(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)\d+)*)\b", re.IGNORECASE)
+
 
 class PointForm(Tidy):
     text: str
@@ -171,6 +173,8 @@ def number_sources(entries: list[Entry]) -> list[BriefSource]:
             url=e.url,
             overview=e.summary.overview,
             facts=e.summary.key_facts,
+            grade_levels=e.grade_levels,
+            skills=e.skills,
         )
         for number, (event, e) in enumerate(ordered, 1)
     ]
@@ -259,6 +263,8 @@ def _as_text(sources: list[BriefSource]) -> str:
             f"Published: {source.published_on or 'unknown'}",
             source.overview,
             *(f"- {f.statement}" for f in source.facts),
+            *([f"Grade levels: {', '.join(source.grade_levels)}"] if source.grade_levels else []),
+            *([f"Skills: {', '.join(source.skills)}"] if source.skills else []),
         ]
         lines += [f'<entry number="{source.number}">', *(unwrap(d) for d in details), "</entry>"]
     return "\n".join([*lines, "</event>"] if event is not None else lines)
@@ -291,7 +297,8 @@ def check_points(sections: dict[str, list[BriefPoint]], sources: list[BriefSourc
             marks = [int(n) for group in MARKS.findall(point.text) for n in group.split(",")]
             text = re.sub(r"(?:\s*,)+(?=\s*[.,;]|\s*$)", "", MARKS.sub("", point.text)) if marks else point.text
             point.text = " ".join(text.split())
-            cites = sorted({*point.cites, *marks})
+            mentions = [int(n) for group in MENTIONS.findall(point.text) for n in re.findall(r"\d+", group)]
+            cites = sorted({*point.cites, *marks, *mentions})
             point.cites = [n for n in cites if n in known]
             unknown = [n for n in cites if n not in known]
             point.problems = _problems(name, point, unknown, known)
@@ -310,7 +317,7 @@ def _problems(section: str, point: BriefPoint, unknown: list[int], known: dict[i
         # A gap describes what is missing, so there may be nothing to cite.
         return problems if unknown or section == "gaps" else ["No source cited"]
     given = {_digits(n) for c in point.cites for n in NUMBER.findall(_everything(known[c]))}
-    missing = [n.rstrip(",") for n in NUMBER.findall(point.text) if _digits(n) not in given]
+    missing = [n.rstrip(",") for n in NUMBER.findall(MENTIONS.sub("", point.text)) if _digits(n) not in given]
     if missing:
         problems.append(f"Number not found in the cited sources: {'; '.join(dict.fromkeys(missing))}")
     return problems
@@ -318,7 +325,7 @@ def _problems(section: str, point: BriefPoint, unknown: list[int], known: dict[i
 
 def _everything(source: BriefSource) -> str:
     facts = [text for f in source.facts for text in (f.statement, f.passage)]
-    return "\n".join([source.title, str(source.published_on or ""), source.overview, *facts])
+    return "\n".join([source.title, str(source.published_on or ""), source.overview, *facts, *source.grade_levels, *source.skills])
 
 
 def _digits(number: str) -> str:

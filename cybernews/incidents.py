@@ -1,6 +1,7 @@
 """Which entries report the same real-world event."""
 
 import logging
+import re
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Literal
@@ -21,6 +22,7 @@ MOST_CANDIDATES = 5
 
 class Answer(BaseModel):
     number: int
+    victim: str | None = None
     same_event: Literal["yes", "no", "unsure"]
 
     @field_validator("same_event", mode="before")
@@ -28,6 +30,11 @@ class Answer(BaseModel):
     def _otherwise_unsure(cls, value):
         value = str(value).strip().lower()
         return value if value in ("yes", "no") else "unsure"
+
+    def verdict(self) -> str:
+        """Models tend to say yes when a report does not name the victim, so code does not accept that."""
+        named = self.victim and not re.search(r"\b(unknown|unnamed|unspecified|not named|none|null|n/a)\b", self.victim, re.I)
+        return "unsure" if self.same_event == "yes" and not named else self.same_event
 
 
 class Answers(BaseModel):
@@ -76,7 +83,7 @@ def file_entry(
     except BadModelOutput as e:
         log.warning("Could not check for reports of the same event: %s", type(e).__name__)
         return False
-    answers = {a.number: a.same_event for a in reply.answers}
+    answers = {a.number: a.verdict() for a in reply.answers}
     same = [o for n, o in enumerate(others, 1) if answers.get(n) == "yes"]
     unsure = [o.id for n, o in enumerate(others, 1) if answers.get(n) == "unsure"]
     incidents = store.resolved_incidents()

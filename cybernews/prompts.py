@@ -31,11 +31,13 @@ MERGE = "You are the editor. Several assistants read the same source separately.
 SAME_EVENT = f"""You check whether news reports are about the same real-world event.
 {SAFETY}
 
-You get one new report and several numbered earlier reports. For each number, answer same_event:
+You get one new report and several numbered earlier reports. For each number, first give
+victim: the name of the organization or person attacked, exactly as that numbered report gives it, or null if it does \
+not give a name. Do not fill it in from the new report. Then answer same_event:
 - "yes" only if both describe the same incident: the same victim or victims, attacked at the same time.
 - "no" if they describe different incidents. The same kind of attack, the same attacker, the same method or the \
 same sector does not make it the same event. A later, separate attack on the same victim is a different event.
-- "unsure" if the reports do not say enough to tell.
+- "unsure" if the reports do not say enough to tell, or if either one does not name the victim.
 A follow-up on the same incident, such as an investigation or a lawsuit about it, is the same event."""
 
 
@@ -78,7 +80,8 @@ BRIEF_FIELDS = """How to fill in the form. Each section is a list of points. Eac
 that make sense on their own, with the numbers of the entries it relies on in "sources".
 - Use only the numbered entries. Do not add outside knowledge or guesses.
 - Every point needs at least one entry number, except in gaps. Give entry numbers, not event numbers, \
-and do not write them in the text.
+and do not write them in the text: say "Example News reports", not "Entry 1 reports".
+- "Published" is when a report came out, not when the event happened. Date an event only if the report itself does.
 - Copy figures, names and dates exactly as the entries give them. Do not calculate new figures.
 - Entries inside one <event> report the same event. Count it once, however many entries it has.
 - Entries of kind "standard" are learning standards, not events. Use them only in learning_standards.

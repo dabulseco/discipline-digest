@@ -252,3 +252,16 @@ def test_refreshing_a_hand_picked_brief_adds_nothing(index, settings, brief):
     index.fill(a, b)
     old = brief(a, question=None)
     assert shown(choose(index, settings, previous=old)) == {"a": (True, False)}
+
+
+def test_mentioning_an_entry_by_number_is_a_citation_not_a_figure():
+    text = "Entry 1 gives 1,200 students, while entries 2 and 3 give none."
+    sections = {"source_disagreements": [BriefPoint(text=text, cites=[1])]}
+    check_points(sections, SOURCES)
+    assert sections["source_disagreements"] == [BriefPoint(text=text, cites=[1, 2, 3], problems=[])]
+
+
+def test_models_are_told_the_skills_in_a_standard(brief, fake_llm):
+    result = brief(entry("a", kind="standard", skills=["password safety"], grade_levels=["6 to 8"]))
+    assert "Skills: password safety" in fake_llm.text_sent_to("m2") and "6 to 8" in fake_llm.text_sent_to("m2")
+    assert (result.sources[0].skills, result.sources[0].grade_levels) == (["password safety"], ["6 to 8"])

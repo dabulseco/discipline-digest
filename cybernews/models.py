@@ -160,6 +160,8 @@ class BriefSource(BaseModel):
     url: str | None
     overview: str
     facts: list[KeyFact]
+    grade_levels: list[str] = Field(default_factory=list)
+    skills: list[str] = Field(default_factory=list)
 
 
 class BriefRequest(BaseModel):
