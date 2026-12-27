@@ -18,7 +18,7 @@ in a folder that you choose, which can be a shared Google Drive folder.
 | System | Status |
 |---|---|
 | macOS | Used and tested |
-| Windows 11 | Written to work, not tested yet |
+| Windows 11 | Tested and working |
 | Linux | Written to work, not tested yet |
 
 ## Install
