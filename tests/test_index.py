@@ -1,10 +1,12 @@
 import sqlite3
+import threading
+from contextlib import contextmanager
 from datetime import date, timedelta
 
 import pytest
 
 from cybernews.incidents import join
-from cybernews.index import Filters, Index
+from cybernews.index import SCHEMA, Filters, Index
 from cybernews.models import KeyFact, Summary
 from tests.conftest import NOW, make_entry
 
@@ -39,6 +41,33 @@ def test_deleted_index_rebuilds(index_path, store, sample_entry):
     rebuilt = Index(index_path)
     rebuilt.sync(store)
     assert before and rebuilt.search() == before
+
+
+@contextmanager
+def another_program_writes(path, *statements):
+    """It has begun when this returns, and is done a moment later."""
+    other = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    for statement in ("BEGIN IMMEDIATE", *statements):
+        other.execute(statement)
+    done = threading.Timer(0.3, lambda: other.execute("COMMIT"))
+    done.start()
+    yield
+    done.join()
+    other.close()
+
+
+def test_waits_while_another_program_updates_the_index(index, index_path, store, sample_entry):
+    store.save_new(sample_entry, "text")
+    with another_program_writes(index_path, "INSERT INTO words VALUES ('x', '', '', '')"):
+        index.sync(store)
+    assert ids(index.search()) == [sample_entry.id]
+
+
+def test_index_that_another_program_just_made_is_kept(index_path):
+    with another_program_writes(index_path, "CREATE TABLE meta (made_by_other)", f"PRAGMA user_version = {SCHEMA}"):
+        Index(index_path)
+    with sqlite3.connect(index_path) as db:
+        assert [c[1] for c in db.execute("PRAGMA table_info(meta)")] == ["made_by_other"]
 
 
 def test_damaged_index_is_replaced(index_path, store, sample_entry):

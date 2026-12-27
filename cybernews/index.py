@@ -120,6 +120,7 @@ class Index:
                 except (FolderUnavailable, OSError, UnicodeDecodeError):  # not synced yet
                     pass
         with self._db() as db:
+            _begin_writing(db)
             versions = dict(db.execute("SELECT id, version FROM entries"))
             gone = set(versions) - {e.id for e in entries}
             db.executemany("DELETE FROM entries WHERE id = ?", [(i,) for i in gone])
@@ -252,16 +253,22 @@ class Index:
         with self._db() as db:
             if db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA:
                 return
-            db.executescript(
-                f"""DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS words;
-                DROP TABLE IF EXISTS vectors;
-                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
-                CREATE TABLE entries (id TEXT PRIMARY KEY, version TEXT, canonical TEXT, position INTEGER, data TEXT, meaning TEXT);
-                CREATE TABLE vectors (id TEXT, model TEXT, wording TEXT, data BLOB, PRIMARY KEY (id, model));
-                CREATE VIRTUAL TABLE words USING fts5(id UNINDEXED, title, notes, source,
-                    tokenize = 'porter unicode61 remove_diacritics 2');
-                PRAGMA user_version = {SCHEMA};"""
+            _begin_writing(db)
+            if db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA:  # made by another program in the meantime
+                return
+            for table in ("meta", "entries", "words", "vectors"):
+                db.execute(f"DROP TABLE IF EXISTS {table}")
+            db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+            db.execute(
+                """CREATE TABLE entries (
+                    id TEXT PRIMARY KEY, version TEXT, canonical TEXT, position INTEGER, data TEXT, meaning TEXT)"""
             )
+            db.execute("CREATE TABLE vectors (id TEXT, model TEXT, wording TEXT, data BLOB, PRIMARY KEY (id, model))")
+            db.execute(
+                """CREATE VIRTUAL TABLE words USING fts5(id UNINDEXED, title, notes, source,
+                    tokenize = 'porter unicode61 remove_diacritics 2')"""
+            )
+            db.execute(f"PRAGMA user_version = {SCHEMA}")
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -271,6 +278,11 @@ class Index:
                 yield db
         finally:
             db.close()
+
+
+def _begin_writing(db: sqlite3.Connection) -> None:
+    """Wait for other programs to finish writing. A search table would otherwise fail at once with "database is locked"."""
+    db.execute("BEGIN IMMEDIATE")
 
 
 def _record(entry: Entry, duplicate_of: str | None, topics: dict, incidents: dict) -> _Record:
