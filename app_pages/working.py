@@ -1,4 +1,4 @@
-"""A turning icon on every page while the runner, which is a separate program, is working."""
+"""A turning icon at the bottom of every page while the runner, which is a separate program, is working."""
 
 import streamlit as st
 
@@ -22,4 +22,4 @@ def show() -> None:
             label = f"{ui.plain(discipline.name)}: {label}"
     else:
         label = "Preparing"
-    st.status(f"{label} ({waiting} more waiting)" if waiting else label, state="running", type="compact")
+    st.status(f"{label} ({waiting} more waiting)" if waiting else label, state="running")
