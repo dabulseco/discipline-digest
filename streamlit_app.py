@@ -37,5 +37,6 @@ if disciplines.picker(settings):
     st.switch_page(first)
 if added := st.session_state.pop("discipline_added", None):
     st.success(f"{ui.plain(added)} is ready. Open the Add page to send it some links.")
-working.show()
+with st.bottom:  # always in sight, however far the page is scrolled
+    working.show()
 page.run()

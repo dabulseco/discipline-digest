@@ -961,6 +961,12 @@ def test_every_page_shows_a_turning_icon_while_something_is_read(ready, page):
     assert not at.status  # the runner stopped, so nothing is happening
 
 
+def test_turning_icon_stays_in_sight_when_the_page_is_scrolled(ready):
+    with runner.runner_lock():
+        at = open_page("streamlit_app.py")
+    assert len(at.bottom.status) == 1 and not at.main.status
+
+
 def test_turning_icon_covers_work_that_is_not_in_the_queue(ready):
     with runner.runner_lock():
         [status] = open_page("streamlit_app.py").status
