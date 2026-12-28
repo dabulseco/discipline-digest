@@ -19,7 +19,7 @@ in a folder that you choose, which can be a shared Google Drive folder.
 |---|---|
 | macOS | Used and tested |
 | Windows 11 | Tested and working |
-| Linux | Tested and working. To share a collection, see [Google Drive on Linux](#google-drive-on-linux) |
+| Linux | Tested and working on Ubuntu 24.04 LTS. To share a collection, see [Google Drive on Linux](#google-drive-on-linux) |
 
 ## Install
 
