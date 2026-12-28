@@ -158,4 +158,7 @@ def suggest_folders(home: Path | None = None) -> list[Path]:
     found.append(home / "GoogleDrive")
     if sys.platform == "win32":
         found += [Path(f"{letter}:/My Drive") for letter in string.ascii_uppercase[3:]]
+    if sys.platform.startswith("linux"):  # Google has no Drive app here, so these are the usual places of other tools
+        found += [home / name for name in ("Google Drive", "google-drive", "gdrive", "mnt/gdrive", "media/gdrive")]
+        found += (home / "Insync").glob("*/Google Drive")
     return [p for p in found if p.is_dir()]
