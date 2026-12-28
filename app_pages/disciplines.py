@@ -14,7 +14,8 @@ from cybernews.settings import Settings, add_discipline, disciplines, load_setti
 from cybernews.store import FolderUnavailable, NewerFormat, NotUsable, Store, collection_id, inspect_folder
 
 FOLDER_PROBLEMS = {
-    "missing": "That folder does not exist. Check the path and that Google Drive is running.",
+    "missing": "That folder does not exist. Check the path and that Google Drive is running. "
+    "On Linux, check the tool that connects the folder to Google Drive, such as rclone or Insync.",
     "not_writable": "The app cannot save files in that folder. If it is shared with you, ask for Editor access.",
     "incomplete": "That folder has part of a collection. If it is still syncing, wait and try again. "
     "If setting it up was interrupted, empty the folder and try again.",

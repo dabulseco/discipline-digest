@@ -76,3 +76,14 @@ def test_suggests_mac_drive_folder(tmp_path):
     drive = tmp_path / "Library/CloudStorage/GoogleDrive-someone/My Drive"
     drive.mkdir(parents=True)
     assert drive in suggest_folders(home=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "folder",
+    ["GoogleDrive", "Google Drive", "google-drive", "gdrive", "mnt/gdrive", "media/gdrive", "Insync/a@example.com/Google Drive"],
+)
+def test_suggests_folders_of_linux_sync_tools(tmp_path, monkeypatch, folder):
+    monkeypatch.setattr("cybernews.settings.sys.platform", "linux")
+    assert suggest_folders(home=tmp_path) == []
+    (tmp_path / folder).mkdir(parents=True)
+    assert suggest_folders(home=tmp_path) == [tmp_path / folder]

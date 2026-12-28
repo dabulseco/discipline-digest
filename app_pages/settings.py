@@ -62,7 +62,8 @@ folder_text = st.text_input(
     "Folder on this computer",
     value=str(settings.folder or ""),
     help="Mac: right-click the folder, hold Option and choose Copy as Pathname. "
-    "Windows: right-click the folder and choose Copy as path.",
+    "Windows: right-click the folder and choose Copy as path. "
+    "Linux: open a terminal in the folder and copy what `pwd` shows.",
 )
 if suggestions := suggest_folders():
     st.caption("Google Drive on this computer:")

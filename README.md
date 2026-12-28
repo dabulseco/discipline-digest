@@ -19,7 +19,7 @@ in a folder that you choose, which can be a shared Google Drive folder.
 |---|---|
 | macOS | Used and tested |
 | Windows 11 | Tested and working |
-| Linux | Written to work, not tested yet |
+| Linux | Tested and working. To share a collection, see [Google Drive on Linux](#google-drive-on-linux) |
 
 ## Install
 
@@ -29,7 +29,7 @@ You need:
 - **[Ollama](https://ollama.com/download)**
 - **[Git](https://git-scm.com/downloads)**, or choose **Code > Download ZIP** on GitHub instead of the first command below
 - **[Google Drive for desktop](https://www.google.com/drive/download/)**, only if you want to share a collection (macOS and
-  Windows)
+  Windows). On Linux, see [Google Drive on Linux](#google-drive-on-linux)
 
 In a terminal (on Windows, the Miniforge or Anaconda Prompt):
 
@@ -111,15 +111,41 @@ Some sites do not allow automated reading. The app respects that and asks you to
 ## Share a collection
 
 1. Put the collection in a Google Drive folder and share that folder. People who add or edit need **Editor** access.
-2. Each person installs this app and Google Drive for desktop.
+2. Each person installs this app and Google Drive for desktop, or on Linux one of [the tools below](#google-drive-on-linux).
 3. In Google Drive on the web, each person opens the shared folder and chooses **Organize > Add shortcut > My Drive**.
 4. In the app, they choose that folder: under **Shared folder** when setting up, or under **Add a discipline** if they already
    have a collection. The name, subject and topics come with it.
 
-Everyone should use the same version of the app. An older version may refuse to open a newer collection. On Linux, Google offers
-no Drive app, so you need another tool that keeps a folder in sync.
+Everyone should use the same version of the app. An older version may refuse to open a newer collection.
 
 Think about copyright and privacy before you share: a collection holds the full text of its sources.
+
+### Google Drive on Linux
+
+Google offers no Drive app for Linux, so another tool has to connect the folder. You do not need one if you keep your
+collection to yourself in an ordinary folder.
+
+**[rclone](https://rclone.org/drive/)** is free. It can show your Google Drive as a folder:
+
+1. [Install rclone](https://rclone.org/install/) and FUSE. On Ubuntu and Debian: `sudo apt install rclone fuse3`.
+2. Run `rclone config`, add a Google Drive remote and call it `gdrive`. rclone strongly recommends
+   [making your own client ID](https://rclone.org/drive/#making-your-own-client-id) for this.
+3. Connect the folder. Do this again each time the computer has restarted, before you start the app:
+
+   ```
+   mkdir -p ~/gdrive
+   rclone mount gdrive: ~/gdrive --vfs-cache-mode full --daemon
+   ```
+
+4. In the app, use the collection's own folder inside it, such as `/home/you/gdrive/track_news`, not `~/gdrive` itself.
+
+Changes by others can take a few minutes to appear. Wait a little after your last change before you shut down, so that it
+can upload. To disconnect the folder, run `fusermount3 -u ~/gdrive`.
+
+> **Do not use `rclone sync` for a collection.** It copies in one direction only. `rclone sync gdrive: ~/GoogleDrive` deletes
+> everything in the local folder that is not on Google Drive, including entries that you have just added.
+
+**[Insync](https://www.insynchq.com/)** is a paid app that keeps a folder in sync, much like Google's own app.
 
 ## Update
 
@@ -144,7 +170,7 @@ The app only accepts connections from your own computer, and Streamlit's usage s
 | "Ollama is not running" | Open the Ollama app, or run `ollama serve`, then choose **Check again** |
 | A model is missing from the list | Install it with `ollama pull`, then reload the page, or turn on **Show all text models** |
 | "This site does not allow automated reading" | Paste the text of the article |
-| "That folder does not exist" | Check that Google Drive is running, and that the path is complete |
+| "That folder does not exist" | Check that Google Drive is running (on Linux, that the folder is connected), and that the path is complete |
 | Work is waiting | Read the message beside it on the Add page. If processing was interrupted, choose **Process now** |
 
 For anything else, open an issue on GitHub. Say which system you use and what the page said. Look through log files before you

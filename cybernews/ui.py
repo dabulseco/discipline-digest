@@ -155,7 +155,8 @@ def open_store(settings: Settings) -> Store:
     except FolderUnavailable:
         st.error(
             f"The shared folder is not available: {plain(str(settings.folder))}\n\n"
-            "Check that Google Drive is running and signed in, or choose the folder again in Settings."
+            "Check that Google Drive is running and signed in, or choose the folder again in Settings. "
+            "On Linux, check the tool that connects the folder to Google Drive, such as rclone or Insync."
         )
     except (NotUsable, NewerFormat) as e:
         st.error(str(e))
